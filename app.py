@@ -397,7 +397,6 @@ if st.button(
                             turn0 = sturn
                     except Exception:
                         pass
-
                 if (
                     min(c2, o1, c1, o0, c0) <= 0
                     or c0 <= min_price
@@ -544,3 +543,72 @@ if st.button(
                                 (c1 - c2) / c2 * 100, 2
                             ),
                             "1日前売買代金(億)": round(
+                                turn1 / 100_000_000,
+                                1,
+                            ),
+                            "現在値/終値": round(
+                                c0, 1
+                            ),
+                            "当日比(%)": round(
+                                (c0 - c1) / c1 * 100, 2
+                            ),
+                            "当日寄り比(%)": round(
+                                (c0 - o0) / o0 * 100, 2
+                            ),
+                            "当日売買代金(億)": round(
+                                turn0 / 100_000_000,
+                                1,
+                            ),
+                            "合致A": (
+                                ", ".join(m_a)
+                                if ua
+                                else "-"
+                            ),
+                            "合致B": (
+                                ", ".join(m_b)
+                                if ub
+                                else "-"
+                            ),
+                        }
+                    )
+            except Exception:
+                continue
+        pbar.progress((bi + 1) / tot_b)
+
+    stxt.empty()
+    st.session_state["elapsed"] = (
+        time.time() - t0_sec
+    )
+    st.session_state["hit_count"] = len(hits)
+    if hits:
+        st.session_state["res_df"] = pd.DataFrame(
+            hits
+        ).sort_values(
+            by="当日比(%)", ascending=not is_up
+        )
+    else:
+        st.session_state["res_df"] = pd.DataFrame()
+
+if "res_df" in st.session_state:
+    el = st.session_state.get("elapsed", 0)
+    hc = st.session_state["hit_count"]
+    st.success(
+        f"完了！（{el:.1f}秒） **{hc} 銘柄** ヒット"
+    )
+    if not st.session_state["res_df"].empty:
+        st.dataframe(
+            st.session_state["res_df"],
+            use_container_width=True,
+            hide_index=True,
+        )
+        csv_b = (
+            st.session_state["res_df"]
+            .to_csv(index=False)
+            .encode("utf-8-sig")
+        )
+        st.download_button(
+            "📥 CSVダウンロード",
+            csv_b,
+            "tse_screener.csv",
+            "text/csv",
+        )
