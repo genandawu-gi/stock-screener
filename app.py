@@ -464,42 +464,35 @@ if st.button(
                             d_1m = (
                                 df_1m.index[-1].date()
                             )
+                            first_open = float(
+                                df_1m["Open"].iat[0]
+                            )
+                            last_close = float(
+                                df_1m["Close"].iat[-1]
+                            )
+                            sum_vol = float(
+                                df_1m["Volume"].sum()
+                            )
+                            sum_turn = float(
+                                (
+                                    df_1m["Close"]
+                                    * df_1m["Volume"]
+                                ).sum()
+                            )
                             if d_1m == d_day:
-                                o0 = float(
-                                    df_1m["Open"].iloc[0]
-                                )
-                                c0 = float(
-                                    df_1m["Close"].iloc[-1]
-                                )
-                                v0 = float(
-                                    df_1m["Volume"].sum()
-                                )
-                                turn0 = float(
-                                    (
-                                        df_1m["Close"]
-                                        * df_1m["Volume"]
-                                    ).sum()
-                                )
+                                o0 = first_open
+                                c0 = last_close
+                                v0 = sum_vol
+                                turn0 = sum_turn
                             elif d_1m > d_day:
                                 c2 = c1
                                 o1, h1, l1, c1, v1 = (
                                     o0, h0, l0, c0, v0
                                 )
-                                o0 = float(
-                                    df_1m["Open"].iloc[0]
-                                )
-                                c0 = float(
-                                    df_1m["Close"].iloc[-1]
-                                )
-                                v0 = float(
-                                    df_1m["Volume"].sum()
-                                )
-                                turn0 = float(
-                                    (
-                                        df_1m["Close"]
-                                        * df_1m["Volume"]
-                                    ).sum()
-                                )
+                                o0 = first_open
+                                c0 = last_close
+                                v0 = sum_vol
+                                turn0 = sum_turn
                     except Exception:
                         pass
 
@@ -539,3 +532,10 @@ if st.button(
                         turn0 >= min_turn_b,
                         (c0 - c1) / c1 >= pct_b1,
                         (c0 - o0) / o0 >= pct_b2,
+                        (o0 < c1)
+                        and ((c0 - c1) / c1 >= pct_b3),
+                        c0 >= (c1 + lim0 - 0.01),
+                    ]
+                    names_b = [
+                        f"①当日売買代金({b_turn_oku}億)",
+                        f"②1日前比({pct_b1_input}%)",
