@@ -1,14 +1,18 @@
 import glob
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
+import requests
 import streamlit as st
 import yfinance as yf
+from bs4 import BeautifulSoup
 
 st.set_page_config(
     page_title="東証リアルタイムスクリーナー",
     layout="wide",
 )
-st.title("⚡ 東証リアルタイム・スクリーナー")
+st.title("⚡ 東証リアルタイム・スクリーナー（遅延解消版）")
 
 
 @st.cache_data
@@ -100,7 +104,110 @@ def get_price_limit(p):
     return 10000000
 
 
+def fetch_jp_realtime(code):
+    url = (
+        f"https://yahoo.co.jp{code}.T"
+    )
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; "
+            "Win64; x64) AppleWebKit/537.36"
+        )
+    }
+    try:
+        res = requests.get(
+            url, headers=headers, timeout=5
+        )
+        if res.status_code != 200:
+            return None
+        soup = BeautifulSoup(
+            res.text, "html.parser"
+        )
+        txt = soup.get_text("\n")
+        lines = [
+            x.strip()
+            for x in txt.split("\n")
+            if x.strip()
+        ]
+
+        def find_val(label):
+            for i, line in enumerate(lines):
+                if line == label and i + 1 < len(
+                    lines
+                ):
+                    raw = lines[i + 1]
+                    num = re.sub(
+                        r"[^\d.]", "", raw
+                    )
+                    if num:
+                        return float(num)
+            return None
+
+        o_val = find_val("始値")
+        h_val = find_val("高値")
+        l_val = find_val("安値")
+        v_val = find_val("出来高")
+        t_val = find_val("売買代金")
+
+        c_val = None
+        for i, line in enumerate(lines):
+            if "リアルタイム" in line or (
+                line == "前日終値" and i >= 2
+            ):
+                for j in range(
+                    max(0, i - 4), i
+                ):
+                    cand = re.sub(
+                        r"[^\d.]", "", lines[j]
+                    )
+                    if cand and "." in lines[j] or (
+                        cand
+                        and len(cand) >= 2
+                        and "," in lines[j]
+                    ):
+                        c_val = float(cand)
+                        break
+                if c_val:
+                    break
+
+        if c_val is None:
+            for m in re.finditer(
+                r'"price"\s*:\s*"?([\d,.]+)"?',
+                res.text,
+            ):
+                c_val = float(
+                    m.group(1).replace(",", "")
+                )
+                break
+
+        if c_val and o_val and v_val is not None:
+            turn_yen = (
+                t_val * 1000.0
+                if t_val
+                else (
+                    (
+                        o_val
+                        + (h_val or o_val)
+                        + (l_val or o_val)
+                        + c_val
+                    )
+                    / 4.0
+                )
+                * v_val
+            )
+            return {
+                "open": o_val,
+                "high": h_val or o_val,
+                "low": l_val or o_val,
+                "close": c_val,
+                "vol": v_val,
+                "turn": turn_yen,
+            }
+    except Exception:
+        pass
+    return None
 jpx_df = get_jpx_tickers()
+
 with st.expander(
     "⚙️ スクリーニング条件・設定", expanded=True
 ):
@@ -126,15 +233,15 @@ with st.expander(
             "モード切替",
             ["上昇パターン (+)", "下落パターン (-)"],
         )
-        speed_mode = st.selectbox(
-            "取得モード",
+        rt_mode = st.selectbox(
+            "リアルタイム取得設定",
             [
-                "⚡ 超高速・日足モード",
-                "🔴 ザラ場低遅延モード（1分足併用）",
+                "🔴 2段階リアルタイム（グループA絞り込み→日本版Yahoo即時取得）",
+                "⚡ 従来一括モード（yfinanceのみ・20分遅れ）",
             ],
         )
 
-    is_1m = "ザラ場低遅延" in speed_mode
+    use_jp_rt = "2段階リアルタイム" in rt_mode
     is_up = "上昇" in direction
     sign = "+" if is_up else "-"
     s_lbl = "S高" if is_up else "S安"
@@ -250,7 +357,7 @@ if not jpx_df.empty:
     )
 
 if st.button(
-    "🚀 高速スクリーニング開始",
+    "🚀 リアルタイムスクリーニング開始",
     type="primary",
     use_container_width=True,
 ):
@@ -290,8 +397,8 @@ if st.button(
     mta = a_t_oku * 100_000_000
     mtb = b_t_oku * 100_000_000
 
-    hits = []
-    bsz = 250 if not is_1m else 150
+    candidates = []
+    bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
     pbar = st.progress(0)
     stxt = st.empty()
@@ -302,10 +409,8 @@ if st.button(
         bcodes = codes[s_i:e_i]
         tks = [f"{c}.T" for c in bcodes]
         done = min(e_i, len(codes))
-        sec = time.time() - t0_sec
         stxt.text(
-            f"⚡ 解析中... ({done:,}/{len(codes):,})"
-            f" | {sec:.1f}秒"
+            f"① 前日データ一括スキャン中... ({done:,}/{len(codes):,})"
         )
         try:
             d_day = yf.download(
@@ -316,16 +421,6 @@ if st.button(
                 progress=False,
                 threads=True,
             )
-            d_1m = None
-            if is_1m:
-                d_1m = yf.download(
-                    tks,
-                    period="1d",
-                    interval="1m",
-                    group_by="ticker",
-                    progress=False,
-                    threads=True,
-                )
         except Exception:
             pbar.progress((bi + 1) / tot_b)
             continue
@@ -333,13 +428,13 @@ if st.button(
         for code in bcodes:
             ts = f"{code}.T"
             try:
-                if len(bcodes) == 1:
-                    df = d_day.dropna(how="all")
-                else:
-                    df = d_day[ts].dropna(how="all")
+                df = (
+                    d_day.dropna(how="all")
+                    if len(bcodes) == 1
+                    else d_day[ts].dropna(how="all")
+                )
                 if len(df) < 3:
                     continue
-
                 op_l = df["Open"].tolist()
                 hi_l = df["High"].tolist()
                 lo_l = df["Low"].tolist()
@@ -358,48 +453,9 @@ if st.button(
                 l0 = float(lo_l[-1])
                 c0 = float(cl_l[-1])
                 v0 = float(vo_l[-1])
-                turn0 = None
 
-                if is_1m and d_1m is not None:
-                    try:
-                        df1 = (
-                            d_1m
-                            if len(bcodes) == 1
-                            else d_1m[ts]
-                        )
-                        df1 = df1.dropna(
-                            subset=["Close"]
-                        )
-                        if not df1.empty:
-                            op1_l = df1["Open"].tolist()
-                            cl1_l = df1["Close"].tolist()
-                            fo = float(op1_l.pop(0))
-                            lc = float(cl1_l[-1])
-                            sv = float(
-                                df1["Volume"].sum()
-                            )
-                            sturn = float(
-                                (
-                                    df1["Close"]
-                                    * df1["Volume"]
-                                ).sum()
-                            )
-                            d_d = df.index[-1].date()
-                            d_m = df1.index[-1].date()
-                            if d_m > d_d:
-                                c2 = c1
-                                o1, h1, l1, c1, v1 = (
-                                    o0, h0, l0, c0, v0
-                                )
-                            o0 = fo
-                            c0 = lc
-                            v0 = sv
-                            turn0 = sturn
-                    except Exception:
-                        pass
                 if (
                     min(c2, o1, c1, o0, c0) <= 0
-                    or c0 <= min_price
                     or c1 <= min_price
                 ):
                     continue
@@ -407,13 +463,7 @@ if st.button(
                 turn1 = (
                     (o1 + h1 + l1 + c1) / 4.0
                 ) * v1
-                if turn0 is None:
-                    turn0 = (
-                        (o0 + h0 + l0 + c0) / 4.0
-                    ) * v0
-
                 lim1 = get_price_limit(c2)
-                lim0 = get_price_limit(c1)
 
                 if is_up:
                     ra = [
@@ -431,21 +481,6 @@ if st.button(
                         f"④1日前GD反発({pa3_in}%)",
                         "⑤S高",
                     ]
-                    rb = [
-                        turn0 >= mtb,
-                        (c0 - c1) / c1 >= pb1,
-                        (c0 - o0) / o0 >= pb2,
-                        (o0 < c1)
-                        and ((c0 - c1) / c1 >= pb3),
-                        c0 >= (c1 + lim0 - 0.01),
-                    ]
-                    nb = [
-                        f"①当日売買代金({b_t_oku}億)",
-                        f"②1日前比({pb1_in}%)",
-                        f"③当日寄り比({pb2_in}%)",
-                        f"④GD反発({pb3_in}%)",
-                        "⑤当日S高",
-                    ]
                 else:
                     ra = [
                         turn1 >= mta,
@@ -461,21 +496,6 @@ if st.button(
                         f"③1日前寄り比(-{pa2_in}%)",
                         f"④1日前GU失速(-{pa3_in}%)",
                         "⑤S安",
-                    ]
-                    rb = [
-                        turn0 >= mtb,
-                        (c0 - c1) / c1 <= -pb1,
-                        (c0 - o0) / o0 <= -pb2,
-                        (o0 > c1)
-                        and ((c0 - c1) / c1 <= -pb3),
-                        c0 <= (c1 - lim0 + 0.01),
-                    ]
-                    nb = [
-                        f"①当日売買代金({b_t_oku}億)",
-                        f"②1日前比(-{pb1_in}%)",
-                        f"③当日寄り比(-{pb2_in}%)",
-                        f"④GU失速(-{pb3_in}%)",
-                        "⑤当日S安",
                     ]
 
                 cond_at = (
@@ -498,117 +518,176 @@ if st.button(
                     else True
                 )
 
-                cond_bt = (
-                    turn0 >= mtb if b_t_chk else True
-                )
-                cond_bp = (
-                    any(
-                        r
-                        for r, f in zip(
-                            rb[1:], fb[1:]
-                        )
-                        if f
-                    )
-                    if any(fb[1:])
-                    else True
-                )
-                mb_ok = (
-                    (cond_bt and cond_bp)
-                    if ub
-                    else True
-                )
-
-                if ma_ok and mb_ok:
+                if ma_ok:
                     m_a = [
                         n
                         for r, f, n in zip(ra, fa, na)
                         if f and r
                     ]
-                    m_b = [
-                        n
-                        for r, f, n in zip(rb, fb, nb)
-                        if f and r
-                    ]
-                    hits.append(
+                    candidates.append(
                         {
-                            "コード": code,
-                            "銘柄名": name_map.get(
-                                code, ""
-                            ),
-                            "市場": mkt_map.get(
-                                code, ""
-                            ),
-                            "前日終値": round(c1, 1),
-                            "前日比(%)": round(
-                                (c1 - c2) / c2 * 100, 2
-                            ),
-                            "1日前売買代金(億)": round(
-                                turn1 / 100_000_000,
-                                1,
-                            ),
-                            "現在値/終値": round(
-                                c0, 1
-                            ),
-                            "当日比(%)": round(
-                                (c0 - c1) / c1 * 100, 2
-                            ),
-                            "当日寄り比(%)": round(
-                                (c0 - o0) / o0 * 100, 2
-                            ),
-                            "当日売買代金(億)": round(
-                                turn0 / 100_000_000,
-                                1,
-                            ),
-                            "合致A": (
-                                ", ".join(m_a)
-                                if ua
-                                else "-"
-                            ),
-                            "合致B": (
-                                ", ".join(m_b)
-                                if ub
-                                else "-"
-                            ),
+                            "code": code,
+                            "c2": c2,
+                            "c1": c1,
+                            "turn1": turn1,
+                            "o0": o0,
+                            "h0": h0,
+                            "l0": l0,
+                            "c0": c0,
+                            "v0": v0,
+                            "m_a": m_a,
                         }
                     )
             except Exception:
                 continue
         pbar.progress((bi + 1) / tot_b)
 
+    rt_map = {}
+    if use_jp_rt and candidates:
+        stxt.text(
+            f"② 候補 {len(candidates)} 銘柄のリアルタイム株価を取得中..."
+        )
+        cand_codes = [
+            c["code"] for c in candidates
+        ]
+        with ThreadPoolExecutor(
+            max_workers=10
+        ) as ex:
+            results = list(
+                ex.map(
+                    fetch_jp_realtime, cand_codes
+                )
+            )
+        for cd, rt in zip(cand_codes, results):
+            if rt:
+                rt_map[cd] = rt
+
+    hits = []
+    for item in candidates:
+        code = item["code"]
+        c1 = item["c1"]
+        turn1 = item["turn1"]
+        o0, h0, l0, c0, v0 = (
+            item["o0"],
+            item["h0"],
+            item["l0"],
+            item["c0"],
+            item["v0"],
+        )
+        turn0 = (
+            (o0 + h0 + l0 + c0) / 4.0
+        ) * v0
+        src_tag = "20分遅"
+
+        if code in rt_map:
+            rt = rt_map[code]
+            o0 = rt["open"]
+            c0 = rt["close"]
+            turn0 = rt["turn"]
+            src_tag = "即時"
+
+        if c0 <= min_price:
+            continue
+
+        lim0 = get_price_limit(c1)
+        if is_up:
+            rb = [
+                turn0 >= mtb,
+                (c0 - c1) / c1 >= pb1,
+                (c0 - o0) / o0 >= pb2,
+                (o0 < c1)
+                and ((c0 - c1) / c1 >= pb3),
+                c0 >= (c1 + lim0 - 0.01),
+            ]
+            nb = [
+                f"①当日売買代金({b_t_oku}億)",
+                f"②1日前比({pb1_in}%)",
+                f"③当日寄り比({pb2_in}%)",
+                f"④GD反発({pb3_in}%)",
+                "⑤当日S高",
+            ]
+        else:
+            rb = [
+                turn0 >= mtb,
+                (c0 - c1) / c1 <= -pb1,
+                (c0 - o0) / o0 <= -pb2,
+                (o0 > c1)
+                and ((c0 - c1) / c1 <= -pb3),
+                c0 <= (c1 - lim0 + 0.01),
+            ]
+            nb = [
+                f"①当日売買代金({b_t_oku}億)",
+                f"②1日前比(-{pb1_in}%)",
+                f"③当日寄り比(-{pb2_in}%)",
+                f"④GU失速(-{pb3_in}%)",
+                "⑤当日S安",
+            ]
+
+        cond_bt = (
+            turn0 >= mtb if b_t_chk else True
+        )
+        cond_bp = (
+            any(
+                r
+                for r, f in zip(rb[1:], fb[1:])
+                if f
+            )
+            if any(fb[1:])
+            else True
+        )
+        mb_ok = (
+            (cond_bt and cond_bp) if ub else True
+        )
+
+        if mb_ok:
+            m_b = [
+                n
+                for r, f, n in zip(rb, fb, nb)
+                if f and r
+            ]
+            hits.append(
+                {
+                    "コード": code,
+                    "銘柄名": name_map.get(
+                        code, ""
+                    ),
+                    "取得": src_tag,
+                    "前日終値": round(c1, 1),
+                    "前日比(%)": round(
+                        (c1 - item["c2"])
+                        / item["c2"]
+                        * 100,
+                        2,
+                    ),
+                    "1日前売買代金(億)": round(
+                        turn1 / 100_000_000, 1
+                    ),
+                    "現在値": round(c0, 1),
+                    "当日比(%)": round(
+                        (c0 - c1) / c1 * 100, 2
+                    ),
+                    "当日寄り比(%)": round(
+                        (c0 - o0) / o0 * 100, 2
+                    ),
+                    "当日売買代金(億)": round(
+                        turn0 / 100_000_000, 1
+                    ),
+                    "合致A": (
+                        ", ".join(item["m_a"])
+                        if ua
+                        else "-"
+                    ),
+                    "合致B": (
+                        ", ".join(m_b)
+                        if ub
+                        else "-"
+                    ),
+                }
+            )
+
+    pbar.empty()
     stxt.empty()
     st.session_state["elapsed"] = (
         time.time() - t0_sec
     )
     st.session_state["hit_count"] = len(hits)
-    if hits:
-        st.session_state["res_df"] = pd.DataFrame(
-            hits
-        ).sort_values(
-            by="当日比(%)", ascending=not is_up
-        )
-    else:
-        st.session_state["res_df"] = pd.DataFrame()
-
-if "res_df" in st.session_state:
-    el = st.session_state.get("elapsed", 0)
-    hc = st.session_state["hit_count"]
-    st.success(
-        f"完了！（{el:.1f}秒） **{hc} 銘柄** ヒット"
-    )
-    if not st.session_state["res_df"].empty:
-        st.dataframe(
-            st.session_state["res_df"],
-            use_container_width=True,
-            hide_index=True,
-        )
-        csv_b = (
-            st.session_state["res_df"]
-            .to_csv(index=False)
-            .encode("utf-8-sig")
-        )
-        st.download_button(
-            "📥 CSVダウンロード",
-            csv_b,
-            "tse_screener.csv",
-            "text/csv",
-        )
