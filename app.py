@@ -330,6 +330,7 @@ if st.button(
 
     if not use_a and not use_b:
         st.warning(
+         st.warning(
             "条件を少なくとも1つチェックしてください。"
         )
         st.stop()
@@ -539,3 +540,80 @@ if st.button(
                     names_b = [
                         f"①当日売買代金({b_turn_oku}億)",
                         f"②1日前比({pct_b1_input}%)",
+                        f"③当日寄り比({pct_b2_input}%)",
+                        f"④GD反発({pct_b3_input}%)",
+                        "⑤当日S高",
+                    ]
+                else:
+                    res_a = [
+                        turn1 >= min_turn_a,
+                        (c1 - c2) / c2 <= -pct_a1,
+                        (c1 - o1) / o1 <= -pct_a2,
+                        (o1 > c2)
+                        and ((c1 - c2) / c2 <= -pct_a3),
+                        c1 <= (c2 - lim1 + 0.01),
+                    ]
+                    names_a = [
+                        f"①1日前売買代金({a_turn_oku}億)",
+                        f"②2日前比(-{pct_a1_input}%)",
+                        f"③1日前寄り比(-{pct_a2_input}%)",
+                        f"④1日前GU失速(-{pct_a3_input}%)",
+                        "⑤S安",
+                    ]
+                    res_b = [
+                        turn0 >= min_turn_b,
+                        (c0 - c1) / c1 <= -pct_b1,
+                        (c0 - o0) / o0 <= -pct_b2,
+                        (o0 > c1)
+                        and ((c0 - c1) / c1 <= -pct_b3),
+                        c0 <= (c1 - lim0 + 0.01),
+                    ]
+                    names_b = [
+                        f"①当日売買代金({b_turn_oku}億)",
+                        f"②1日前比(-{pct_b1_input}%)",
+                        f"③当日寄り比(-{pct_b2_input}%)",
+                        f"④GU失速(-{pct_b3_input}%)",
+                        "⑤当日S安",
+                    ]
+
+                cond_a_turn = (
+                    turn1 >= min_turn_a
+                    if a_turn_chk
+                    else True
+                )
+                cond_a_price = (
+                    any(
+                        r
+                        for r, f in zip(
+                            res_a[1:], flags_a[1:]
+                        )
+                        if f
+                    )
+                    if any(flags_a[1:])
+                    else True
+                )
+                match_a = (
+                    (cond_a_turn and cond_a_price)
+                    if use_a
+                    else True
+                )
+
+                cond_b_turn = (
+                    turn0 >= min_turn_b
+                    if b_turn_chk
+                    else True
+                )
+                cond_b_price = (
+                    any(
+                        r
+                        for r, f in zip(
+                            res_b[1:], flags_b[1:]
+                        )
+                        if f
+                    )
+                    if any(flags_b[1:])
+                    else True
+                )
+                match_b = (
+                    (cond_b_turn and cond_b_price)
+                    if use_b
