@@ -181,6 +181,7 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
     s_lbl = "S高" if is_up else "S安"
     g_lbl_a = "GDスタート＆2日前比" if is_up else "GUスタート＆2日前比"
     g_lbl_b = "GDスタート＆前日比" if is_up else "GUスタート＆前日比"
+    gap_lbl = "GU/同値スタート" if is_up else "GD/同値スタート"
 
     st.markdown("---")
     st.markdown("**判定：グループA かつ グループB**（①必須AND かつ ②〜⑤OR）")
@@ -202,7 +203,7 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
             "②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa1"
         )
         a2_chk = st.checkbox(
-            f"③ 1日前 GU/同値スタート＆寄り比 ({sign}%以上)",
+            f"③ 1日前 {gap_lbl}＆寄り比 ({sign}%以上)",
             value=True,
         )
         pa2_in = st.number_input(
@@ -233,7 +234,7 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
             "②基準(%)", 0.1, 100.0, 8.0, 0.5, key="pb1"
         )
         b2_chk = st.checkbox(
-            f"③ 当日 GU/同値スタート＆寄り比 ({sign}%以上)",
+            f"③ 当日 {gap_lbl}＆寄り比 ({sign}%以上)",
             value=True,
         )
         pb2_in = st.number_input(
@@ -428,14 +429,14 @@ if st.button(
                     ra = [
                         turn1 >= mta,
                         (c1 - c2) / c2 <= -pa1,
-                        (o1 >= c2) and ((c1 - o1) / o1 <= -pa2),
+                        (o1 <= c2) and ((c1 - o1) / o1 <= -pa2),
                         (o1 > c2) and ((c1 - c2) / c2 <= -pa3),
                         c1 <= (c2 - lim1 + 0.01),
                     ]
                     na = [
                         f"①1日前売買代金({a_t_oku}億)",
                         f"②2日前比(-{pa1_in}%)",
-                        f"③1日前GU/同値寄り比(-{pa2_in}%)",
+                        f"③1日前GD/同値寄り比(-{pa2_in}%)",
                         f"④1日前GU失速(-{pa3_in}%)",
                         "⑤S安",
                     ]
@@ -526,14 +527,14 @@ if st.button(
                 rb = [
                     turn0 >= mtb,
                     (c0 - c1) / c1 <= -pb1,
-                    (o0 >= c1) and ((c0 - o0) / o0 <= -pb2),
+                    (o0 <= c1) and ((c0 - o0) / o0 <= -pb2),
                     (o0 > c1) and ((c0 - c1) / c1 <= -pb3),
                     c0 <= (c1 - lim0 + 0.01),
                 ]
                 nb = [
                     f"①当日売買代金({b_t_oku}億)",
                     f"②1日前比(-{pb1_in}%)",
-                    f"③当日GU/同値寄り比(-{pb2_in}%)",
+                    f"③当日GD/同値寄り比(-{pb2_in}%)",
                     f"④GU失速(-{pb3_in}%)",
                     "⑤当日S安",
                 ]
