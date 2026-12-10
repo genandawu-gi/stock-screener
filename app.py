@@ -81,8 +81,6 @@ def get_price_limit(p):
         if p < price:
             return limit
     return 10000000
-
-
 def fetch_jp_realtime(code):
     headers = {
         "User-Agent": (
@@ -142,6 +140,8 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
+
+
 jpx_df = get_jpx_tickers()
 
 with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
@@ -231,24 +231,23 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
             value=True,
         )
         pb1_in = st.number_input(
-            "②基準(%)", 0.1, 100.0, 8.0, 0.5, key="pb1"
+            "②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb1"
         )
         b2_chk = st.checkbox(
             f"③ 当日 {gap_lbl}＆寄り比 ({sign}%以上)",
             value=True,
         )
         pb2_in = st.number_input(
-            "③基準(%)", 0.1, 100.0, 8.0, 0.5, key="pb2"
+            "③基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb2"
         )
         b3_chk = st.checkbox(
             f"④ 当日 {g_lbl_b} ({sign}%以上)",
             value=True,
         )
         pb3_in = st.number_input(
-            "④基準(%)", 0.1, 100.0, 8.0, 0.5, key="pb3"
+            "④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb3"
         )
         b4_chk = st.checkbox(f"⑤ 当日 {s_lbl}", value=True)
-
 target_df = pd.DataFrame()
 if not jpx_df.empty:
     m_col = "市場・商品区分"
@@ -281,7 +280,6 @@ if st.button(
     jst = datetime.timezone(datetime.timedelta(hours=9))
     now_jst = datetime.datetime.now(jst)
     today_jst = now_jst.date()
-
     is_pre_market = now_jst.weekday() >= 5 or now_jst.hour < 9
     if is_pre_market and ub:
         st.info(
@@ -294,7 +292,6 @@ if st.button(
     pb1, pb2, pb3 = pb1_in / 100.0, pb2_in / 100.0, pb3_in / 100.0
     mta = a_t_oku * 100_000_000
     mtb = b_t_oku * 100_000_000
-
     candidates = []
     bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
@@ -351,7 +348,6 @@ if st.button(
                 cl_l = df["Close"].tolist()
                 vo_l = df["Volume"].tolist()
                 last_dt = df.index[-1].date()
-
                 has_today_yf = last_dt >= today_jst
                 if not has_today_yf:
                     c2 = float(cl_l[-2])
@@ -379,7 +375,6 @@ if st.button(
                         float(cl_l[-1]),
                         float(vo_l[-1]),
                     )
-
                 turn0 = None
                 if not use_jp_rt and d_1m is not None:
                     try:
@@ -401,14 +396,11 @@ if st.button(
                             has_today_yf = True
                     except Exception:
                         pass
-
                 if min(c2, o1, c1) <= 0 or c1 <= min_price:
                     continue
-
                 turn1 = ((o1 + h1 + l1 + c1) / 4.0) * v1
                 if turn0 is None and o0 is not None and v0 is not None:
                     turn0 = ((o0 + h0 + l0 + c0) / 4.0) * v0
-
                 lim1 = get_price_limit(c2)
                 if is_up:
                     ra = [
@@ -440,7 +432,6 @@ if st.button(
                         f"④1日前GU失速(-{pa3_in}%)",
                         "⑤S安",
                     ]
-
                 cond_at = turn1 >= mta if a_t_chk else True
                 cond_ap = (
                     any(r for r, f in zip(ra[1:], fa[1:]) if f)
@@ -490,7 +481,6 @@ if st.button(
         turn0 = item["turn0"]
         has_today = item["has_today"]
         src_tag = "1分足/20分遅"
-
         if code in rt_map:
             rt = rt_map[code]
             o0 = rt["open"]
@@ -498,13 +488,10 @@ if st.button(
             turn0 = rt["turn"]
             src_tag = rt["src"]
             has_today = True
-
         if ub and (not has_today or o0 is None or c0 is None or o0 <= 0):
             continue
-
         if c0 is not None and c0 <= min_price:
             continue
-
         m_b = []
         if ub:
             lim0 = get_price_limit(c1)
@@ -538,7 +525,6 @@ if st.button(
                     f"④GU失速(-{pb3_in}%)",
                     "⑤当日S安",
                 ]
-
             cond_bt = turn0 >= mtb if b_t_chk else True
             cond_bp = (
                 any(r for r, f in zip(rb[1:], fb[1:]) if f)
@@ -549,7 +535,6 @@ if st.button(
             if not mb_ok:
                 continue
             m_b = [n for r, f, n in zip(rb, fb, nb) if f and r]
-
         hits.append(
             {
                 "コード": code,
@@ -563,11 +548,17 @@ if st.button(
                     turn1 / 100_000_000, 1
                 ),
                 "現在値": round(c0, 1) if c0 is not None else None,
-                "当日比(%)": round((c0 - c1) / c1 * 100, 2) if c0 is not None else None,
-                "当日寄り比(%)": round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None,
+                "当日比(%)": round((c0 - c1) / c1 * 100, 2)
+                if c0 is not None
+                else None,
+                "当日寄り比(%)": round((c0 - o0) / o0 * 100, 2)
+                if (c0 is not None and o0)
+                else None,
                 "当日売買代金(億)": round(
                     turn0 / 100_000_000, 1
-                ) if turn0 is not None else None,
+                )
+                if turn0 is not None
+                else None,
                 "合致A": ", ".join(item["m_a"]) if ua else "-",
                 "合致B": ", ".join(m_b) if ub else "-",
             }
