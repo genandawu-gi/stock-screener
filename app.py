@@ -182,11 +182,12 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
     g_lbl_a = "GDスタート＆2日前比" if is_up else "GUスタート＆2日前比"
     g_lbl_b = "GDスタート＆前日比" if is_up else "GUスタート＆前日比"
     gap_lbl = "GU/同値スタート" if is_up else "GD/同値スタート"
+    gd_open_lbl = "GDスタート" if is_up else "GUスタート"
 
     st.markdown("---")
     st.markdown(
         "**判定：グループA かつ グループB**"
-        "（①必須AND かつ ②〜⑤OR／片方の全解除も可）"
+        "（①必須AND かつ ②〜⑥OR／片方の全解除も可）"
     )
     g1, g2 = st.columns(2)
     with g1:
@@ -219,7 +220,15 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
         pa3_in = st.number_input(
             "④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa3"
         )
-        a4_chk = st.checkbox(f"⑤ 1日前 {s_lbl}", value=True)
+        a5_chk = st.checkbox(
+            f"⑤ 1日前 {gd_open_lbl}＆寄り比 ({sign}%以上)",
+            value=True,
+        )
+        pa5_in = st.number_input(
+            "⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa5"
+        )
+        a4_chk = st.checkbox(f"⑥ 1日前 {s_lbl}", value=True)
+
     with g2:
         st.success("🅱️ **グループB（当日）**")
         b_t_chk = st.checkbox(
@@ -250,7 +259,14 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
         pb3_in = st.number_input(
             "④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb3"
         )
-        b4_chk = st.checkbox(f"⑤ 当日 {s_lbl}", value=True)
+        b5_chk = st.checkbox(
+            f"⑤ 当日 {gd_open_lbl}＆寄り比 ({sign}%以上)",
+            value=True,
+        )
+        pb5_in = st.number_input(
+            "⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb5"
+        )
+        b4_chk = st.checkbox(f"⑥ 当日 {s_lbl}", value=True)
 target_df = pd.DataFrame()
 if not jpx_df.empty:
     m_col = "市場・商品区分"
@@ -264,6 +280,7 @@ if not jpx_df.empty:
     target_df = jpx_df[jpx_df[m_col].str.contains(kw, na=False)]
 
 st.caption(f"スキャン対象：{len(target_df):,} 銘柄（株価 {min_price}円超）")
+
 if st.button(
     "🚀 リアルタイムスクリーニング開始",
     type="primary",
@@ -272,9 +289,11 @@ if st.button(
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
         st.stop()
-    fa = [a_t_chk, a1_chk, a2_chk, a3_chk, a4_chk]
-    fb = [b_t_chk, b1_chk, b2_chk, b3_chk, b4_chk]
+
+    fa = [a_t_chk, a1_chk, a2_chk, a3_chk, a5_chk, a4_chk]
+    fb = [b_t_chk, b1_chk, b2_chk, b3_chk, b5_chk, b4_chk]
     ua, ub = any(fa), any(fb)
+
     if not ua and not ub:
         st.warning("A・Bどちらかの条件を1つ以上チェックしてください。")
         st.stop()
@@ -284,6 +303,7 @@ if st.button(
     now_jst = datetime.datetime.now(jst)
     today_jst = now_jst.date()
     is_pre_market = now_jst.weekday() >= 5 or now_jst.hour < 9
+
     if is_pre_market and ub:
         st.info(
             "ℹ️ 現在は市場開場前または休場日のため、"
@@ -292,17 +312,28 @@ if st.button(
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     codes = target_df["コード"].tolist()
-    pa1, pa2, pa3 = pa1_in / 100.0, pa2_in / 100.0, pa3_in / 100.0
-    pb1, pb2, pb3 = pb1_in / 100.0, pb2_in / 100.0, pb3_in / 100.0
+
+    pa1, pa2, pa3, pa5 = (
+        pa1_in / 100.0,
+        pa2_in / 100.0,
+        pa3_in / 100.0,
+        pa5_in / 100.0,
+    )
+    pb1, pb2, pb3, pb5 = (
+        pb1_in / 100.0,
+        pb2_in / 100.0,
+        pb3_in / 100.0,
+        pb5_in / 100.0,
+    )
     mta = a_t_oku * 100_000_000
     mtb = b_t_oku * 100_000_000
+
     candidates = []
     bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
     pbar = st.progress(0)
     stxt = st.empty()
 
-    # グループAが全解除でグループBのみ指定された場合は1分足も併用して事前絞り込み
     need_1m_prefetch = (not use_jp_rt) or (not ua and ub)
 
     for bi in range(tot_b):
@@ -311,9 +342,8 @@ if st.button(
         bcodes = codes[s_i:e_i]
         tks = [f"{c}.T" for c in bcodes]
         done = min(e_i, len(codes))
-        stxt.text(
-            f"① データ一括スキャン中... ({done:,}/{len(codes):,})"
-        )
+        stxt.text(f"① データ一括スキャン中... ({done:,}/{len(codes):,})")
+
         try:
             d_day = yf.download(
                 tks,
@@ -339,24 +369,35 @@ if st.button(
             pbar.progress((bi + 1) / tot_b)
             continue
 
+        is_multi_day = isinstance(d_day.columns, pd.MultiIndex)
+        is_multi_1m = (
+            isinstance(d_1m.columns, pd.MultiIndex)
+            if d_1m is not None
+            else False
+        )
+
         for code in bcodes:
             ts = f"{code}.T"
             try:
-                if len(bcodes) == 1:
+                if not is_multi_day:
                     df = d_day.dropna(subset=["Close"])
                 else:
                     if ts not in d_day.columns.get_level_values(0):
                         continue
                     df = d_day[ts].dropna(subset=["Close"])
+
                 if len(df) < 3:
                     continue
+
                 op_l = df["Open"].tolist()
                 hi_l = df["High"].tolist()
                 lo_l = df["Low"].tolist()
                 cl_l = df["Close"].tolist()
                 vo_l = df["Volume"].tolist()
+
                 last_dt = df.index[-1].date()
                 has_today_yf = last_dt >= today_jst
+
                 if not has_today_yf:
                     c2 = float(cl_l[-2])
                     o1, h1, l1, c1, v1 = (
@@ -383,16 +424,24 @@ if st.button(
                         float(cl_l[-1]),
                         float(vo_l[-1]),
                     )
+
                 turn0 = None
                 if need_1m_prefetch and d_1m is not None:
                     try:
                         df1 = (
                             d_1m
-                            if len(bcodes) == 1
-                            else d_1m[ts]
+                            if not is_multi_1m
+                            else (
+                                d_1m[ts]
+                                if ts in d_1m.columns.get_level_values(0)
+                                else pd.DataFrame()
+                            )
                         )
                         df1 = df1.dropna(subset=["Close"])
-                        if not df1.empty and df1.index[-1].date() >= today_jst:
+                        if (
+                            not df1.empty
+                            and df1.index[-1].date() >= today_jst
+                        ):
                             op1_l = df1["Open"].tolist()
                             cl1_l = df1["Close"].tolist()
                             o0 = float(op1_l[0])
@@ -404,13 +453,14 @@ if st.button(
                             has_today_yf = True
                     except Exception:
                         pass
+
                 if min(c2, o1, c1) <= 0 or c1 <= min_price:
                     continue
+
                 turn1 = ((o1 + h1 + l1 + c1) / 4.0) * v1
                 if turn0 is None and o0 is not None and v0 is not None:
                     turn0 = ((o0 + h0 + l0 + c0) / 4.0) * v0
 
-                # グループA判定（uaがFalseなら全通過）
                 m_a = []
                 if ua:
                     lim1 = get_price_limit(c2)
@@ -420,14 +470,16 @@ if st.button(
                             (c1 - c2) / c2 >= pa1,
                             (o1 >= c2) and ((c1 - o1) / o1 >= pa2),
                             (o1 < c2) and ((c1 - c2) / c2 >= pa3),
+                            (o1 < c2) and ((c1 - o1) / o1 >= pa5),
                             c1 >= (c2 + lim1 - 0.01),
                         ]
                         na = [
                             f"①1日前売買代金({a_t_oku}億)",
                             f"②2日前比({pa1_in}%)",
                             f"③1日前GU/同値寄り比({pa2_in}%)",
-                            f"④1日前GD反発({pa3_in}%)",
-                            "⑤S高",
+                            f"④1日前GD2日前比({pa3_in}%)",
+                            f"⑤1日前GD寄り比({pa5_in}%)",
+                            "⑥S高",
                         ]
                     else:
                         ra = [
@@ -435,15 +487,18 @@ if st.button(
                             (c1 - c2) / c2 <= -pa1,
                             (o1 <= c2) and ((c1 - o1) / o1 <= -pa2),
                             (o1 > c2) and ((c1 - c2) / c2 <= -pa3),
+                            (o1 > c2) and ((c1 - o1) / o1 <= -pa5),
                             c1 <= (c2 - lim1 + 0.01),
                         ]
                         na = [
                             f"①1日前売買代金({a_t_oku}億)",
                             f"②2日前比(-{pa1_in}%)",
                             f"③1日前GD/同値寄り比(-{pa2_in}%)",
-                            f"④1日前GU失速(-{pa3_in}%)",
-                            "⑤S安",
+                            f"④1日前GU2日前比(-{pa3_in}%)",
+                            f"⑤1日前GU寄り比(-{pa5_in}%)",
+                            "⑥S安",
                         ]
+
                     cond_at = turn1 >= mta if a_t_chk else True
                     cond_ap = (
                         any(r for r, f in zip(ra[1:], fa[1:]) if f)
@@ -454,8 +509,12 @@ if st.button(
                         continue
                     m_a = [n for r, f, n in zip(ra, fa, na) if f and r]
                 else:
-                    # Aが全解除（Bのみ指定）時はyfinanceの当日値で一次フィルタ
-                    if not has_today_yf or o0 is None or c0 is None or o0 <= 0:
+                    if (
+                        not has_today_yf
+                        or o0 is None
+                        or c0 is None
+                        or o0 <= 0
+                    ):
                         continue
                     lim0 = get_price_limit(c1)
                     if is_up:
@@ -464,6 +523,7 @@ if st.button(
                             (c0 - c1) / c1 >= pb1,
                             (o0 >= c1) and ((c0 - o0) / o0 >= pb2),
                             (o0 < c1) and ((c0 - c1) / c1 >= pb3),
+                            (o0 < c1) and ((c0 - o0) / o0 >= pb5),
                             c0 >= (c1 + lim0 - 0.01),
                         ]
                     else:
@@ -472,6 +532,7 @@ if st.button(
                             (c0 - c1) / c1 <= -pb1,
                             (o0 <= c1) and ((c0 - o0) / o0 <= -pb2),
                             (o0 > c1) and ((c0 - c1) / c1 <= -pb3),
+                            (o0 > c1) and ((c0 - o0) / o0 <= -pb5),
                             c0 <= (c1 - lim0 + 0.01),
                         ]
                     c_bt = (turn0 or 0) >= mtb if b_t_chk else True
@@ -488,17 +549,7 @@ if st.button(
                         "code": code,
                         "c2": c2,
                         "c1": c1,
-                        "turn1": turn1,
-                        "o0": o0,
-                        "c0": c0,
-                        "turn0": turn0,
-                        "has_today": has_today_yf,
-                        "m_a": m_a,
-                    }
-                )
-            except Exception:
-                continue
-        pbar.progress((bi + 1) / tot_b)
+```python
     rt_map = {}
     if use_jp_rt and candidates:
         stxt.text(
@@ -521,6 +572,7 @@ if st.button(
         turn0 = item["turn0"]
         has_today = item["has_today"]
         src_tag = "1分足/20分遅"
+
         if code in rt_map:
             rt = rt_map[code]
             o0 = rt["open"]
@@ -528,10 +580,12 @@ if st.button(
             turn0 = rt["turn"]
             src_tag = rt["src"]
             has_today = True
+
         if ub and (not has_today or o0 is None or c0 is None or o0 <= 0):
             continue
         if c0 is not None and c0 <= min_price:
             continue
+
         m_b = []
         if ub:
             lim0 = get_price_limit(c1)
@@ -541,14 +595,16 @@ if st.button(
                     (c0 - c1) / c1 >= pb1,
                     (o0 >= c1) and ((c0 - o0) / o0 >= pb2),
                     (o0 < c1) and ((c0 - c1) / c1 >= pb3),
+                    (o0 < c1) and ((c0 - o0) / o0 >= pb5),
                     c0 >= (c1 + lim0 - 0.01),
                 ]
                 nb = [
                     f"①当日売買代金({b_t_oku}億)",
                     f"②1日前比({pb1_in}%)",
                     f"③当日GU/同値寄り比({pb2_in}%)",
-                    f"④GD反発({pb3_in}%)",
-                    "⑤当日S高",
+                    f"④当日GD前日比({pb3_in}%)",
+                    f"⑤当日GD寄り比({pb5_in}%)",
+                    "⑥当日S高",
                 ]
             else:
                 rb = [
@@ -556,15 +612,18 @@ if st.button(
                     (c0 - c1) / c1 <= -pb1,
                     (o0 <= c1) and ((c0 - o0) / o0 <= -pb2),
                     (o0 > c1) and ((c0 - c1) / c1 <= -pb3),
+                    (o0 > c1) and ((c0 - o0) / o0 <= -pb5),
                     c0 <= (c1 - lim0 + 0.01),
                 ]
                 nb = [
                     f"①当日売買代金({b_t_oku}億)",
                     f"②1日前比(-{pb1_in}%)",
                     f"③当日GD/同値寄り比(-{pb2_in}%)",
-                    f"④GU失速(-{pb3_in}%)",
-                    "⑤当日S安",
+                    f"④当日GU前日比(-{pb3_in}%)",
+                    f"⑤当日GU寄り比(-{pb5_in}%)",
+                    "⑥当日S安",
                 ]
+
             cond_bt = (turn0 or 0) >= mtb if b_t_chk else True
             cond_bp = (
                 any(r for r, f in zip(rb[1:], fb[1:]) if f)
@@ -575,30 +634,29 @@ if st.button(
             if not mb_ok:
                 continue
             m_b = [n for r, f, n in zip(rb, fb, nb) if f and r]
+
         hits.append(
             {
                 "コード": code,
                 "銘柄名": name_map.get(code, ""),
                 "取得": src_tag if has_today else "前日確定",
                 "前日終値": round(c1, 1),
-                "前日比(%)": round(
-                    (c1 - item["c2"]) / item["c2"] * 100, 2
-                ),
-                "1日前売買代金(億)": round(
-                    turn1 / 100_000_000, 1
-                ),
+                "前日比(%)": round((c1 - item["c2"]) / item["c2"] * 100, 2),
+                "1日前売買代金(億)": round(turn1 / 100_000_000, 1),
                 "現在値": round(c0, 1) if c0 is not None else None,
-                "当日比(%)": round((c0 - c1) / c1 * 100, 2)
-                if c0 is not None
-                else None,
-                "当日寄り比(%)": round((c0 - o0) / o0 * 100, 2)
-                if (c0 is not None and o0)
-                else None,
-                "当日売買代金(億)": round(
-                    turn0 / 100_000_000, 1
-                )
-                if turn0 is not None
-                else None,
+                "当日比(%)": (
+                    round((c0 - c1) / c1 * 100, 2) if c0 is not None else None
+                ),
+                "当日寄り比(%)": (
+                    round((c0 - o0) / o0 * 100, 2)
+                    if (c0 is not None and o0)
+                    else None
+                ),
+                "当日売買代金(億)": (
+                    round(turn0 / 100_000_000, 1)
+                    if turn0 is not None
+                    else None
+                ),
                 "合致A": ", ".join(item["m_a"]) if ua else "-",
                 "合致B": ", ".join(m_b) if ub else "-",
             }
@@ -609,6 +667,7 @@ if st.button(
     st.session_state["elapsed"] = time.time() - t0_sec
     st.session_state["hit_count"] = len(hits)
     st.session_state["cand_count"] = len(candidates)
+
     if hits:
         sort_col = "当日比(%)" if ub else "前日比(%)"
         st.session_state["res_df"] = pd.DataFrame(hits).sort_values(
@@ -621,20 +680,14 @@ if "res_df" in st.session_state:
     el = st.session_state.get("elapsed", 0)
     hc = st.session_state["hit_count"]
     cc = st.session_state.get("cand_count", 0)
-    st.success(
-        f"完了！（{el:.1f}秒 / 一次候補:{cc}銘柄） **{hc} 銘柄** ヒット"
-    )
+    st.success(f"完了！（{el:.1f}秒 / 一次候補:{cc}銘柄） **{hc} 銘柄** ヒット")
     if not st.session_state["res_df"].empty:
         st.dataframe(
             st.session_state["res_df"],
             use_container_width=True,
             hide_index=True,
         )
-        csv_b = (
-            st.session_state["res_df"]
-            .to_csv(index=False)
-            .encode("utf-8-sig")
-        )
+        csv_b = st.session_state["res_df"].to_csv(index=False).encode("utf-8-sig")
         st.download_button(
             "📥 CSVダウンロード",
             csv_b,
