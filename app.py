@@ -146,31 +146,33 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
     g1, g2 = st.columns(2)
     with g1:
         st.info("🅰️ **グループA（1日前）**")
-        a_t_chk = st.checkbox("① 【必須】1日前売買代金 (億円以上)", value=False)
-        a_t_oku = st.number_input("①基準売買代金(億)", 0.0, 10000.0, 5.0, 1.0, key="at")
-        a1_chk = st.checkbox(f"② 2日前引け比 1日前 ({sign}%以上)", value=True)
-        pa1_in = st.number_input("②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa1")
-        a2_chk = st.checkbox(f"③ 1日前 {gap_lbl}＆寄り比 ({sign}%以上)", value=True)
-        pa2_in = st.number_input("③基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa2")
-        a3_chk = st.checkbox(f"④ 1日前 {g_lbl_a} ({sign}%以上)", value=True)
-        pa3_in = st.number_input("④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa3")
-        a5_chk = st.checkbox(f"⑤ 1日前 {gd_open_lbl}＆寄り比 ({sign}%以上)", value=True)
-        pa5_in = st.number_input("⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa5")
-        a4_chk = st.checkbox(f"⑥ 1日前 {s_lbl}", value=True)
+        use_group_a = st.checkbox("グループAを有効にする", value=True, key="use_a")
+        a_t_chk = st.checkbox("① 【必須】1日前売買代金 (億円以上)", value=False, disabled=not use_group_a)
+        a_t_oku = st.number_input("①基準売買代金(億)", 0.0, 10000.0, 5.0, 1.0, key="at", disabled=not use_group_a)
+        a1_chk = st.checkbox(f"② 2日前引け比 1日前 ({sign}%以上)", value=False, disabled=not use_group_a)
+        pa1_in = st.number_input("②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa1", disabled=not use_group_a)
+        a2_chk = st.checkbox(f"③ 1日前 {gap_lbl}＆寄り比 ({sign}%以上)", value=False, disabled=not use_group_a)
+        pa2_in = st.number_input("③基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa2", disabled=not use_group_a)
+        a3_chk = st.checkbox(f"④ 1日前 {g_lbl_a} ({sign}%以上)", value=False, disabled=not use_group_a)
+        pa3_in = st.number_input("④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa3", disabled=not use_group_a)
+        a5_chk = st.checkbox(f"⑤ 1日前 {gd_open_lbl}＆寄り比 ({sign}%以上)", value=False, disabled=not use_group_a)
+        pa5_in = st.number_input("⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pa5", disabled=not use_group_a)
+        a4_chk = st.checkbox(f"⑥ 1日前 {s_lbl}", value=False, disabled=not use_group_a)
 
     with g2:
         st.success("🅱️ **グループB（当日）**")
-        b_t_chk = st.checkbox("① 【必須】当日売買代金 (億円以上)", value=False)
-        b_t_oku = st.number_input("①基準売買代金(億)", 0.0, 10000.0, 5.0, 1.0, key="bt")
-        b1_chk = st.checkbox(f"② 1日前引け比 当日 ({sign}%以上)", value=True)
-        pb1_in = st.number_input("②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb1")
-        b2_chk = st.checkbox(f"③ 当日 {gap_lbl}＆寄り比 ({sign}%以上)", value=True)
-        pb2_in = st.number_input("③基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb2")
-        b3_chk = st.checkbox(f"④ 当日 {g_lbl_b} ({sign}%以上)", value=True)
-        pb3_in = st.number_input("④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb3")
-        b5_chk = st.checkbox(f"⑤ 当日 {gd_open_lbl}＆寄り比 ({sign}%以上)", value=False)
-        pb5_in = st.number_input("⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb5")
-        b4_chk = st.checkbox(f"⑥ 当日 {s_lbl}", value=True)
+        use_group_b = st.checkbox("グループBを有効にする", value=True, key="use_b")
+        b_t_chk = st.checkbox("① 【必須】当日売買代金 (億円以上)", value=False, disabled=not use_group_b)
+        b_t_oku = st.number_input("①基準売買代金(億)", 0.0, 10000.0, 5.0, 1.0, key="bt", disabled=not use_group_b)
+        b1_chk = st.checkbox(f"② 1日前引け比 当日 ({sign}%以上)", value=False, disabled=not use_group_b)
+        pb1_in = st.number_input("②基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb1", disabled=not use_group_b)
+        b2_chk = st.checkbox(f"③ 当日 {gap_lbl}＆寄り比 ({sign}%以上)", value=False, disabled=not use_group_b)
+        pb2_in = st.number_input("③基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb2", disabled=not use_group_b)
+        b3_chk = st.checkbox(f"④ 当日 {g_lbl_b} ({sign}%以上)", value=False, disabled=not use_group_b)
+        pb3_in = st.number_input("④基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb3", disabled=not use_group_b)
+        b5_chk = st.checkbox(f"⑤ 当日 {gd_open_lbl}＆寄り比 ({sign}%以上)", value=True, disabled=not use_group_b)
+        pb5_in = st.number_input("⑤基準(%)", 0.1, 100.0, 5.0, 0.5, key="pb5", disabled=not use_group_b)
+        b4_chk = st.checkbox(f"⑥ 当日 {s_lbl}", value=False, disabled=not use_group_b)
 
 target_df = pd.DataFrame()
 if not jpx_df.empty:
@@ -190,8 +192,8 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
         st.warning("対象銘柄が0件です。")
         st.stop()
 
-    fa = [a_t_chk, a1_chk, a2_chk, a3_chk, a5_chk, a4_chk]
-    fb = [b_t_chk, b1_chk, b2_chk, b3_chk, b5_chk, b4_chk]
+    fa = [a_t_chk, a1_chk, a2_chk, a3_chk, a5_chk, a4_chk] if use_group_a else [False] * 6
+    fb = [b_t_chk, b1_chk, b2_chk, b3_chk, b5_chk, b4_chk] if use_group_b else [False] * 6
     ua, ub = any(fa), any(fb)
     if not ua and not ub:
         st.warning("A・Bどちらかの条件を1つ以上チェックしてください。")
@@ -274,6 +276,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
 
                 if min(c2, o1, c1) <= 0 or c1 <= min_price:
                     continue
+
                 turn1 = ((o1 + h1 + l1 + c1) / 4.0) * v1
                 if turn0 is None and o0 is not None and v0 is not None:
                     turn0 = ((o0 + h0 + l0 + c0) / 4.0) * v0
@@ -315,33 +318,51 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
                             f"⑤1日前GU寄り比(-{pa5_in}%)",
                             "⑥S安",
                         ]
-                    if not ((turn1 >= mta if a_t_chk else True) and (any(r for r, f in zip(ra[1:], fa[1:]) if f) if any(fa[1:]) else True)):
+                    cond_a_t = (turn1 >= mta) if a_t_chk else True
+                    cond_a_or = any(r for r, f in zip(ra[1:], fa[1:]) if f) if any(fa[1:]) else True
+                    if not (cond_a_t and cond_a_or):
                         continue
                     m_a = [n for r, f, n in zip(ra, fa, na) if f and r]
                 else:
                     if not has_today_yf or o0 is None or c0 is None or o0 <= 0:
                         continue
-                    lim0 = get_price_limit(c1)
-                    if is_up:
-                        rb_pre = [
-                            (turn0 or 0) >= mtb,
-                            (c0 - c1) / c1 >= pb1,
-                            (o0 >= c1) and ((c0 - o0) / o0 >= pb2),
-                            (o0 < c1) and ((c0 - c1) / c1 >= pb3),
-                            (o0 < c1) and ((c0 - o0) / o0 >= pb5),
-                            c0 >= (c1 + lim0 - 0.01),
-                        ]
+                    if use_jp_rt:
+                        only_gap_down = (fb[3] or fb[4]) and not (fb[1] or fb[2] or fb[5])
+                        only_gap_up = fb[2] and not (fb[1] or fb[3] or fb[4] or fb[5])
+                        if is_up:
+                            if only_gap_down and not (o0 < c1):
+                                continue
+                            if only_gap_up and not (o0 >= c1):
+                                continue
+                        else:
+                            if only_gap_down and not (o0 > c1):
+                                continue
+                            if only_gap_up and not (o0 <= c1):
+                                continue
                     else:
-                        rb_pre = [
-                            (turn0 or 0) >= mtb,
-                            (c0 - c1) / c1 <= -pb1,
-                            (o0 <= c1) and ((c0 - o0) / o0 <= -pb2),
-                            (o0 > c1) and ((c0 - c1) / c1 <= -pb3),
-                            (o0 > c1) and ((c0 - o0) / o0 <= -pb5),
-                            c0 <= (c1 - lim0 + 0.01),
-                        ]
-                    if not (((turn0 or 0) >= mtb if b_t_chk else True) and (any(r for r, f in zip(rb_pre[1:], fb[1:]) if f) if any(fb[1:]) else True)):
-                        continue
+                        lim0 = get_price_limit(c1)
+                        if is_up:
+                            rb_pre = [
+                                (turn0 or 0) >= mtb,
+                                (c0 - c1) / c1 >= pb1,
+                                (o0 >= c1) and ((c0 - o0) / o0 >= pb2),
+                                (o0 < c1) and ((c0 - c1) / c1 >= pb3),
+                                (o0 < c1) and ((c0 - o0) / o0 >= pb5),
+                                c0 >= (c1 + lim0 - 0.01),
+                            ]
+                        else:
+                            rb_pre = [
+                                (turn0 or 0) >= mtb,
+                                (c0 - c1) / c1 <= -pb1,
+                                (o0 <= c1) and ((c0 - o0) / o0 <= -pb2),
+                                (o0 > c1) and ((c0 - c1) / c1 <= -pb3),
+                                (o0 > c1) and ((c0 - o0) / o0 <= -pb5),
+                                c0 <= (c1 - lim0 + 0.01),
+                            ]
+                        cond_b_t = ((turn0 or 0) >= mtb) if b_t_chk else True
+                        cond_b_or = any(r for r, f in zip(rb_pre[1:], fb[1:]) if f) if any(fb[1:]) else True
+                        if not (cond_b_t and cond_b_or):
+                            continue
 
                 candidates.append({
                     "code": code,
@@ -377,6 +398,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
         if code in rt_map:
             rt = rt_map[code]
             o0, c0, turn0, src_tag, has_today = rt["open"], rt["close"], rt["turn"], rt["src"], True
+
         if ub and (not has_today or o0 is None or c0 is None or o0 <= 0):
             continue
         if c0 is not None and c0 <= min_price:
@@ -419,7 +441,9 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
                     f"⑤当日GU寄り比(-{pb5_in}%)",
                     "⑥当日S安",
                 ]
-            if not (((turn0 or 0) >= mtb if b_t_chk else True) and (any(r for r, f in zip(rb[1:], fb[1:]) if f) if any(fb[1:]) else True)):
+            cond_b_t = ((turn0 or 0) >= mtb) if b_t_chk else True
+            cond_b_or = any(r for r, f in zip(rb[1:], fb[1:]) if f) if any(fb[1:]) else True
+            if not (cond_b_t and cond_b_or):
                 continue
             m_b = [n for r, f, n in zip(rb, fb, nb) if f and r]
 
