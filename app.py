@@ -95,7 +95,7 @@ def fetch_jp_realtime(code):
     }
     try:
         time.sleep(0.3)
-        url_kb = f"https://kabutan.jp{code}"
+        url_kb = "https://kabutan.jp" + str(code)
         res = requests.get(url_kb, headers=headers, timeout=5)
         if res.status_code == 200:
             soup = BeautifulSoup(res.text, "html.parser")
@@ -328,7 +328,7 @@ if st.button(
     mta = a_t_oku * 100_000_000
     mtb = b_t_oku * 100_000_000
 
-    candidates = []
+    candidates = list()
     bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
     pbar = st.progress(0)
@@ -461,7 +461,7 @@ if st.button(
                 if turn0 is None and o0 is not None and v0 is not None:
                     turn0 = ((o0 + h0 + l0 + c0) / 4.0) * v0
 
-                m_a = []
+                m_a = list()
                 if ua:
                     lim1 = get_price_limit(c2)
                     if is_up:
@@ -549,7 +549,6 @@ if st.button(
                         "code": code,
                         "c2": c2,
                         "c1": c1,
-```python
     rt_map = {}
     if use_jp_rt and candidates:
         stxt.text(
