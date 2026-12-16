@@ -15,7 +15,7 @@ st.title("⚡ 東証リアルタイム・スクリーナー")
 st.markdown(
     """
     <style>
-    div[data-testid='stNumberInput']{max-width:92px;}
+    div[data-testid='stNumberInput']{max-width:86px;}
     div[data-testid='stNumberInput'] button{display:none;}
     .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
     .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
@@ -101,16 +101,16 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
-def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
+def render_group(col, key, title, prev_lbl, is_up, use_default, defaults, dvals):
     s_lbl = "S高" if is_up else "S安"
-    gap_lbl = "GU/同値" if is_up else "GD/同値"
+    gap_lbl = "GU/同" if is_up else "GD/同"
     rev_lbl = "GD" if is_up else "GU"
     rows = [
-        ("① 売買代金必須(億)", True, 5.0),
-        (f"② {prev_lbl}比(％)", False, 10.0),
-        (f"③ {gap_lbl}寄り比(％)", False, 10.0),
-        (f"④ {rev_lbl}寄り比(％)", False, 10.0),
-        (f"⑤ {rev_lbl}＆{prev_lbl}比(％)", False, 10.0),
+        ("①代金必須(億)", True, dvals[0]),
+        (f"②{prev_lbl}比(％)", False, dvals[1]),
+        (f"③{gap_lbl}寄比(％)", False, dvals[2]),
+        (f"④{rev_lbl}寄比(％)", False, dvals[3]),
+        (f"⑤{rev_lbl}&{prev_lbl}比(％)", False, dvals[4]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
         use = st.checkbox(title, value=use_default, key=f"use_{key}")
@@ -129,10 +129,10 @@ def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
                         key=f"{key}_v{idx}",
                         disabled=not use,
                         label_visibility="collapsed",
-                        width=80,
+                        width=76,
                     )
                 )
-        chks.append(st.checkbox(f"⑥ {s_lbl}", value=defaults[5], key=f"{key}_c5", disabled=not use))
+        chks.append(st.checkbox(f"⑥{s_lbl}", value=defaults[5], key=f"{key}_c5", disabled=not use))
         vals.append(0.0)
     return {"use": use, "chk": chks, "val": vals}
 
@@ -155,7 +155,7 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
             (op < prev_c) and (r_prev >= p4 / 100.0),
             cl >= (prev_c + lim - 0.01),
         ]
-        g_txt, r_txt, s_txt = "GU/同値", "GD", f"{tag}S高"
+        g_txt, r_txt, s_txt = "GU/同", "GD", f"{tag}S高"
     else:
         conds = [
             tv >= mt,
@@ -165,12 +165,12 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
             (op > prev_c) and (r_prev <= -p4 / 100.0),
             cl <= (prev_c - lim + 0.01),
         ]
-        g_txt, r_txt, s_txt = "GD/同値", "GU", f"{tag}S安"
+        g_txt, r_txt, s_txt = "GD/同", "GU", f"{tag}S安"
     labels = [
         f"①{tag}代金({t_oku:g}億)",
         f"②{prev_lbl}比({sgn}{p1:g}%)",
-        f"③{g_txt}寄り比({sgn}{p2:g}%)",
-        f"④{r_txt}寄り比({sgn}{p3:g}%)",
+        f"③{g_txt}寄比({sgn}{p2:g}%)",
+        f"④{r_txt}寄比({sgn}{p3:g}%)",
         f"⑤{r_txt}{prev_lbl}比({sgn}{p4:g}%)",
         f"⑥{s_txt}",
     ]
@@ -181,40 +181,33 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
     return True, [lb for r, f, lb in zip(conds, flags, labels) if f and r]
 jpx_df = get_jpx_tickers()
 
-with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
+with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui = st.columns([1.4, 1.0, 1.2])
     market_opt = c1_ui.selectbox(
         "対象市場",
-        [
-            "東証全株式（プライム・スタンダード・グロース）",
-            "プライム（内国株式）のみ",
-            "スタンダード（内国株式）のみ",
-            "グロース（内国株式）のみ",
-        ],
+        ["東証全株式（プライム・スタンダード・グロース）", "プライムのみ", "スタンダードのみ", "グロースのみ"],
     )
-    direction = c2_ui.selectbox("モード切替", ["上昇パターン (+)", "下落パターン (-)"])
-    rt_mode = c3_ui.selectbox(
-        "リアルタイム取得設定",
-        ["🔴 2段階リアルタイム（株探即時）", "⚡ 従来一括（yfinance1分足）"],
-    )
-    min_price = st.number_input("最低株価フィルタ (円超)", min_value=0, value=100, step=10)
+    direction = c2_ui.selectbox("モード", ["上昇 (+)", "下落 (-)"])
+    rt_mode = c3_ui.selectbox("取得方式", ["🔴 2段階（株探即時）", "⚡ 一括（yfinance1分足）"])
+    min_price = st.number_input("最低株価(円超)", min_value=0, value=100, step=10)
     is_up = "上昇" in direction
-    use_jp_rt = "2段階リアルタイム" in rt_mode
-    st.caption("判定：有効なA・B・CすべてのAND（各内：①必須AND かつ ②〜⑥OR）")
+    use_jp_rt = "2段階" in rt_mode
+    st.caption("判定：有効A・B・CのAND（各内：①AND かつ ②〜⑥OR）")
     ga, gb, gc = st.columns(3)
-    off6 = [False] * 6
     on34 = [False, False, True, True, False, False]
-    cfg_a = render_group(ga, "a", "🅰️ A（2日前）を有効にする", "3日前", is_up, False, off6)
-    cfg_b = render_group(gb, "b", "🅱️ B（1日前）を有効にする", "2日前", is_up, True, on34)
-    cfg_c = render_group(gc, "c", "🇨 C（当日）を有効にする", "前日", is_up, True, on34)
+    d_ab = [5.0, 10.0, 10.0, 10.0, 10.0]
+    d_c = [5.0, 10.0, 5.0, 5.0, 10.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", is_up, True, on34, d_ab)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", is_up, True, on34, d_ab)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", is_up, True, on34, d_c)
 
 target_df = pd.DataFrame()
 if not jpx_df.empty:
-    kw = next((k for k in ["プライム", "スタンダード", "グロース"] if f"{k}（" in market_opt), "プライム|スタンダード|グロース")
+    kw = next((k for k in ["プライム", "スタンダード", "グロース"] if f"{k}のみ" in market_opt), "プライム|スタンダード|グロース")
     target_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
-st.caption(f"スキャン対象：{len(target_df):,} 銘柄（株価 {min_price}円超）")
+st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）")
 
-if st.button("🚀 リアルタイムスクリーニング開始", type="primary", use_container_width=True):
+if st.button("🚀 スクリーニング開始", type="primary", use_container_width=True):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
         st.stop()
@@ -222,13 +215,13 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
     ub = cfg_b["use"] and any(cfg_b["chk"])
     uc = cfg_c["use"] and any(cfg_c["chk"])
     if not (ua or ub or uc):
-        st.warning("A・B・Cいずれかの条件を1つ以上チェックしてください。")
+        st.warning("条件を1つ以上チェックしてください。")
         st.stop()
     t0_sec = time.time()
     now_jst = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
     today_jst = now_jst.date()
     if (now_jst.weekday() >= 5 or now_jst.hour < 9) and uc:
-        st.info("ℹ️ 市場開場前または休場日のため、当日（C）のデータが未確定の場合があります。")
+        st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     codes = target_df["コード"].tolist()
     bsz = 250
@@ -239,7 +232,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
     for bi in range(tot_b):
         bcodes = codes[bi * bsz : (bi + 1) * bsz]
         tks = [f"{c}.T" for c in bcodes]
-        stxt.text(f"① データ一括スキャン中... ({min((bi + 1) * bsz, len(codes)):,}/{len(codes):,})")
+        stxt.text(f"① スキャン中... ({min((bi + 1) * bsz, len(codes)):,}/{len(codes):,})")
         try:
             d_day = yf.download(tks, period="10d", interval="1d", group_by="ticker", progress=False, threads=True)
             d_1m = yf.download(tks, period="1d", interval="1m", group_by="ticker", progress=False, threads=True) if need_1m else None
@@ -296,7 +289,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
 
     rt_map = {}
     if use_jp_rt and candidates:
-        stxt.text(f"② 候補 {len(candidates)} 銘柄の株探リアルタイム株価を取得中...")
+        stxt.text(f"② 株探取得中... ({len(candidates)}件)")
         cand_codes = [c["code"] for c in candidates]
         with ThreadPoolExecutor(max_workers=2) as ex:
             for cd, rt in zip(cand_codes, ex.map(fetch_jp_realtime, cand_codes)):
@@ -305,7 +298,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
 
     hits = []
     for it in candidates:
-        code, o0, c0, turn0, has_today, src_tag = it["code"], it["o0"], it["c0"], it["turn0"], it["has_today"], "1分足/20分遅"
+        code, o0, c0, turn0, has_today, src_tag = it["code"], it["o0"], it["c0"], it["turn0"], it["has_today"], "20分遅"
         if code in rt_map:
             rt = rt_map[code]
             o0, c0, turn0, src_tag, has_today = rt["open"], rt["close"], rt["turn"], rt["src"], True
@@ -326,7 +319,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
             "1日前代金(億)": round(it["turn1"] / 100_000_000, 1),
             "現在値": round(c0, 1) if c0 is not None else None,
             "当日比(%)": round((c0 - c1) / c1 * 100, 2) if c0 is not None else None,
-            "当日寄り比(%)": round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None,
+            "当日寄比(%)": round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None,
             "当日代金(億)": round(turn0 / 100_000_000, 1) if turn0 is not None else None,
             "合致A": ", ".join(it["ma"]) if ua else "-",
             "合致B": ", ".join(it["mb"]) if ub else "-",
@@ -341,7 +334,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
     st.session_state["res_df"] = pd.DataFrame(hits).sort_values(by=sort_col, ascending=not is_up) if hits else pd.DataFrame()
 
 if "res_df" in st.session_state:
-    st.success(f"完了！（{st.session_state.get('elapsed', 0):.1f}秒 / 一次候補:{st.session_state.get('cand_count', 0)}銘柄） **{st.session_state['hit_count']} 銘柄** ヒット")
+    st.success(f"完了（{st.session_state.get('elapsed', 0):.1f}秒 / 候補:{st.session_state.get('cand_count', 0)}） **{st.session_state['hit_count']}件** ヒット")
     if not st.session_state["res_df"].empty:
         st.dataframe(st.session_state["res_df"], use_container_width=True, hide_index=True)
-        st.download_button("📥 CSVダウンロード", st.session_state["res_df"].to_csv(index=False).encode("utf-8-sig"), "tse_realtime.csv", "text/csv")
+        st.download_button("📥 CSV", st.session_state["res_df"].to_csv(index=False).encode("utf-8-sig"), "tse_realtime.csv", "text/csv")
