@@ -25,6 +25,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
 @st.cache_data
 def get_jpx_tickers():
     files = sorted(glob.glob("*.xls*") + glob.glob("*.csv"))
@@ -34,7 +35,11 @@ def get_jpx_tickers():
     cols = ["コード", "銘柄名", "市場・商品区分"]
     for f in files:
         try:
-            df = pd.read_csv(f) if f.endswith(".csv") else pd.read_excel(f, engine="openpyxl" if f.endswith(".xlsx") else "xlrd")
+            df = (
+                pd.read_csv(f)
+                if f.endswith(".csv")
+                else pd.read_excel(f, engine="openpyxl" if f.endswith(".xlsx") else "xlrd")
+            )
             df.columns = df.columns.astype(str).str.strip()
             if all(c in df.columns for c in cols):
                 df["コード"] = df["コード"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
@@ -46,6 +51,7 @@ def get_jpx_tickers():
             continue
     st.error("有効なJPX一覧がありません。")
     return pd.DataFrame()
+
 
 def get_price_limit(p):
     table = [
@@ -61,9 +67,11 @@ def get_price_limit(p):
     ]
     return next((lim for price, lim in table if p < price), 10000000)
 
+
 def _num(text):
     m = re.search(r"[\d,]+(?:\.\d+)?", text or "")
     return float(m.group(0).replace(",", "")) if m else None
+
 
 def fetch_jp_realtime(code):
     headers = {
@@ -101,30 +109,49 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
+def _set_group_checks(key, state):
+    for i in range(5):
+        st.session_state[f"{key}_c{i}"] = state
+
+
 def render_group(col, key, title, prev_lbl, is_up, use_default, defaults, dvals):
     s_lbl = "S高" if is_up else "S安"
     gap_lbl = "GU/同" if is_up else "GD/同"
     rev_lbl = "GD" if is_up else "GU"
     rows = [
-        ("①代金必須(億)", True, dvals[0]),
-        (f"②{prev_lbl}比(％)", False, dvals[1]),
-        (f"③{gap_lbl}寄比(％)", False, dvals[2]),
-        (f"④{rev_lbl}寄比(％)", False, dvals[3]),
-        (f"⑤{rev_lbl}&{prev_lbl}比(％)", False, dvals[4]),
+        (f"①{prev_lbl}比(％)", dvals[0]),
+        (f"②{gap_lbl}寄比(％)", dvals[1]),
+        (f"③{rev_lbl}寄比(％)", dvals[2]),
+        (f"④{rev_lbl}&{prev_lbl}比(％)", dvals[3]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
-        use = st.checkbox(title, value=use_default, key=f"use_{key}")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            use = st.checkbox(title, value=use_default, key=f"use_{key}")
+            st.button(
+                "全ON",
+                key=f"{key}_all_on",
+                on_click=_set_group_checks,
+                args=(key, True),
+                disabled=not use,
+            )
+            st.button(
+                "全OFF",
+                key=f"{key}_all_off",
+                on_click=_set_group_checks,
+                args=(key, False),
+                disabled=not use,
+            )
         chks, vals = [], []
-        for idx, (lbl, is_oku, dval) in enumerate(rows):
+        for idx, (lbl, dval) in enumerate(rows):
             with st.container(horizontal=True, vertical_alignment="center"):
                 chks.append(st.checkbox(lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use))
                 vals.append(
                     st.number_input(
                         f"{key}_{idx}",
-                        min_value=0.0 if is_oku else 0.1,
-                        max_value=10000.0 if is_oku else 100.0,
+                        min_value=0.1,
+                        max_value=100.0,
                         value=dval,
-                        step=1.0 if is_oku else 0.5,
+                        step=0.5,
                         format="%g",
                         key=f"{key}_v{idx}",
                         disabled=not use,
@@ -132,9 +159,10 @@ def render_group(col, key, title, prev_lbl, is_up, use_default, defaults, dvals)
                         width=76,
                     )
                 )
-        chks.append(st.checkbox(f"⑥{s_lbl}", value=defaults[5], key=f"{key}_c5", disabled=not use))
+        chks.append(st.checkbox(f"⑤{s_lbl}", value=defaults[4], key=f"{key}_c4", disabled=not use))
         vals.append(0.0)
     return {"use": use, "chk": chks, "val": vals}
+
 
 def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
     flags = cfg["chk"]
@@ -142,13 +170,12 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
         return True, []
     if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
         return False, []
-    t_oku, p1, p2, p3, p4, _ = cfg["val"]
-    mt, lim, tv = t_oku * 100_000_000, get_price_limit(prev_c), (turn or 0.0)
+    p1, p2, p3, p4, _ = cfg["val"]
+    lim = get_price_limit(prev_c)
     r_prev, r_open = (cl - prev_c) / prev_c, (cl - op) / op
     sgn = "+" if is_up else "-"
     if is_up:
         conds = [
-            tv >= mt,
             r_prev >= p1 / 100.0,
             (op >= prev_c) and (r_open >= p2 / 100.0),
             (op < prev_c) and (r_open >= p3 / 100.0),
@@ -158,7 +185,6 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
         g_txt, r_txt, s_txt = "GU/同", "GD", f"{tag}S高"
     else:
         conds = [
-            tv >= mt,
             r_prev <= -p1 / 100.0,
             (op <= prev_c) and (r_open <= -p2 / 100.0),
             (op > prev_c) and (r_open <= -p3 / 100.0),
@@ -167,18 +193,14 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
         ]
         g_txt, r_txt, s_txt = "GD/同", "GU", f"{tag}S安"
     labels = [
-        f"①{tag}代金({t_oku:g}億)",
-        f"②{prev_lbl}比({sgn}{p1:g}%)",
-        f"③{g_txt}寄比({sgn}{p2:g}%)",
-        f"④{r_txt}寄比({sgn}{p3:g}%)",
-        f"⑤{r_txt}{prev_lbl}比({sgn}{p4:g}%)",
-        f"⑥{s_txt}",
+        f"①{prev_lbl}比({sgn}{p1:g}%)",
+        f"②{g_txt}寄比({sgn}{p2:g}%)",
+        f"③{r_txt}寄比({sgn}{p3:g}%)",
+        f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)",
+        f"⑤{s_txt}",
     ]
-    ok_t = conds[0] if flags[0] else True
-    ok_or = any(r for r, f in zip(conds[1:], flags[1:]) if f) if any(flags[1:]) else True
-    if not (ok_t and ok_or):
-        return False, []
-    return True, [lb for r, f, lb in zip(conds, flags, labels) if f and r]
+    matched = [lb for r, f, lb in zip(conds, flags, labels) if f and r]
+    return bool(matched), matched
 jpx_df = get_jpx_tickers()
 
 with st.expander("⚙️ 条件・設定", expanded=True):
@@ -192,14 +214,13 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     min_price = st.number_input("最低株価(円超)", min_value=0, value=100, step=10)
     is_up = "上昇" in direction
     use_jp_rt = "2段階" in rt_mode
-    st.caption("判定：有効A・B・CのAND（各内：①AND かつ ②〜⑥OR）")
+    st.caption("判定：有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
-    on34 = [False, False, True, True, False, False]
-    d_ab = [5.0, 10.0, 10.0, 10.0, 10.0]
-    d_c = [5.0, 10.0, 5.0, 5.0, 10.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", is_up, True, on34, d_ab)
-    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", is_up, True, on34, d_ab)
-    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", is_up, True, on34, d_c)
+    on23 = [False, True, True, False, False]
+    d_all = [10.0, 10.0, 10.0, 10.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", is_up, False, on23, d_all)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", is_up, True, on23, d_all)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", is_up, True, on23, d_all)
 
 target_df = pd.DataFrame()
 if not jpx_df.empty:
@@ -264,7 +285,11 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 turn0 = None
                 if need_1m and d_1m is not None:
                     try:
-                        df1 = (d_1m[ts] if (multi_1m and ts in d_1m.columns.get_level_values(0)) else (pd.DataFrame() if multi_1m else d_1m)).dropna(subset=["Close"])
+                        df1 = (
+                            d_1m[ts]
+                            if (multi_1m and ts in d_1m.columns.get_level_values(0))
+                            else (pd.DataFrame() if multi_1m else d_1m)
+                        ).dropna(subset=["Close"])
                         if not df1.empty and df1.index[-1].date() >= today_jst:
                             o0, c0 = float(df1["Open"].iloc[0]), float(df1["Close"].iloc[-1])
                             v0, turn0, has_today = float(df1["Volume"].sum()), float((df1["Close"] * df1["Volume"]).sum()), True
@@ -282,7 +307,11 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                     continue
                 if not (ua or ub) and uc and not use_jp_rt and not eval_group(cfg_c, c1, o0, c0, turn0, is_up, "当日", "前日")[0]:
                     continue
-                candidates.append({"code": code, "c3": c3, "c2": c2, "c1": c1, "turn2": turn2, "turn1": turn1, "o0": o0, "c0": c0, "turn0": turn0, "has_today": has_today, "ma": ma, "mb": mb})
+                candidates.append({
+                    "code": code, "c3": c3, "c2": c2, "c1": c1,
+                    "turn2": turn2, "turn1": turn1, "o0": o0, "c0": c0,
+                    "turn0": turn0, "has_today": has_today, "ma": ma, "mb": mb,
+                })
             except Exception:
                 continue
         pbar.progress((bi + 1) / tot_b)
