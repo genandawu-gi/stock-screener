@@ -119,8 +119,8 @@ def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
             use = st.checkbox(title, value=use_default, key=f"use_{key}")
             dis = not use
 
-            def row_in(idx, label, unit_fmt, default_chk, default_val, is_oku=False):
-                c_l, c_r = st.columns([1.85, 1.0], vertical_alignment="center")
+            def row_in(idx, label, unit_txt, default_chk, default_val, is_oku=False):
+                c_l, c_r, c_u = st.columns([1.75, 0.85, 0.42], vertical_alignment="center")
                 chk = c_l.checkbox(label, value=default_chk, key=f"{key}_c{idx}", disabled=dis)
                 val = c_r.number_input(
                     f"{key}_{idx}",
@@ -128,18 +128,19 @@ def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
                     max_value=10000.0 if is_oku else 100.0,
                     value=default_val,
                     step=1.0 if is_oku else 0.5,
-                    format=unit_fmt,
+                    format="%g",
                     key=f"{key}_v{idx}",
                     disabled=dis,
                     label_visibility="collapsed",
                 )
+                c_u.caption(unit_txt)
                 return chk, val
 
-            t_chk, t_oku = row_in(0, "① 売買代金(必須)", "%g(億)", defaults[0], 5.0, is_oku=True)
-            c1, p1 = row_in(1, f"② {prev_lbl}比 ({sign}%)", "%g(%%)", defaults[1], 10.0)
-            c2, p2 = row_in(2, f"③ {gap_lbl}寄り比", "%g(%%)", defaults[2], 10.0)
-            c3, p3 = row_in(3, f"④ {rev_lbl}＆{prev_lbl}比", "%g(%%)", defaults[3], 10.0)
-            c4, p4 = row_in(4, f"⑤ {rev_lbl}寄り比", "%g(%%)", defaults[4], 10.0)
+            t_chk, t_oku = row_in(0, "① 売買代金(必須)", "(億)", defaults[0], 5.0, is_oku=True)
+            c1, p1 = row_in(1, f"② {prev_lbl}比 ({sign}%)", "(%)", defaults[1], 10.0)
+            c2, p2 = row_in(2, f"③ {gap_lbl}寄り比", "(%)", defaults[2], 10.0)
+            c3, p3 = row_in(3, f"④ {rev_lbl}＆{prev_lbl}比", "(%)", defaults[3], 10.0)
+            c4, p4 = row_in(4, f"⑤ {rev_lbl}寄り比", "(%)", defaults[4], 10.0)
             c5 = st.checkbox(f"⑥ {s_lbl}", value=defaults[5], key=f"{key}_c5", disabled=dis)
 
     return {
