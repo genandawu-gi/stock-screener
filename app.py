@@ -12,6 +12,18 @@ from bs4 import BeautifulSoup
 
 st.set_page_config(page_title="東証リアルタイムスクリーナー", layout="wide")
 st.title("⚡ 東証リアルタイム・スクリーナー")
+st.markdown(
+    """
+    <style>
+    div[data-testid='stNumberInput']{max-width:92px;}
+    div[data-testid='stNumberInput'] button{display:none;}
+    .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
+    .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
+    .st-key-grp_c{background:rgba(245,158,11,0.08);border:1.5px solid #f59e0b !important;border-radius:10px;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 @st.cache_data
 def get_jpx_tickers():
@@ -89,83 +101,109 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
-def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
-    s_lbl = "S高" if is_up else "S安"
-    gap_lbl = "GU/同値" if is_up else "GD/同値"
-    rev_lbl = "GD" if is_up else "GU"
-    rows = [
-        ("① 売買代金必須(億)", True, 5.0),
-        (f"② {prev_lbl}比(％)", False, 10.0),
-        (f"③ {gap_lbl}寄り比(％)", False, 10.0),
-        (f"④ {rev_lbl}＆{prev_lbl}比(％)", False, 10.0),
-        (f"⑤ {rev_lbl}寄り比(％)", False, 10.0),
-    ]
-    with col, st.container(border=True):
-        use = st.checkbox(title, value=use_default, key=f"use_{key}")
-        chks, vals = [], []
-        for idx, (lbl, is_oku, dval) in enumerate(rows):
-            c_l, c_r = st.columns([2.15, 0.85], vertical_alignment="center")
-            chks.append(c_l.checkbox(lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use))
-            vals.append(
-                c_r.number_input(
-                    f"{key}_{idx}",
-                    min_value=0.0 if is_oku else 0.1,
-                    max_value=10000.0 if is_oku else 100.0,
-                    value=dval,
-                    step=1.0 if is_oku else 0.5,
-                    format="%g",
-                    key=f"{key}_v{idx}",
-                    disabled=not use,
-                    label_visibility="collapsed",
-                )
-            )
-        chks.append(st.checkbox(f"⑥ {s_lbl}", value=defaults[5], key=f"{key}_c5", disabled=not use))
-        vals.append(0.0)
-    return {"use": use, "chk": chks, "val": vals}
+import datetime
+import glob
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 
-def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
-    flags = cfg["chk"]
-    if not cfg["use"] or not any(flags):
-        return True, []
-    if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
-        return False, []
-    t_oku, p1, p2, p3, p4, _ = cfg["val"]
-    mt, lim, tv = t_oku * 100_000_000, get_price_limit(prev_c), (turn or 0.0)
-    r_prev, r_open = (cl - prev_c) / prev_c, (cl - op) / op
-    sgn = "+" if is_up else "-"
-    if is_up:
-        conds = [
-            tv >= mt,
-            r_prev >= p1 / 100.0,
-            (op >= prev_c) and (r_open >= p2 / 100.0),
-            (op < prev_c) and (r_prev >= p3 / 100.0),
-            (op < prev_c) and (r_open >= p4 / 100.0),
-            cl >= (prev_c + lim - 0.01),
-        ]
-        g_txt, r_txt, s_txt = "GU/同値", "GD", f"{tag}S高"
-    else:
-        conds = [
-            tv >= mt,
-            r_prev <= -p1 / 100.0,
-            (op <= prev_c) and (r_open <= -p2 / 100.0),
-            (op > prev_c) and (r_prev <= -p3 / 100.0),
-            (op > prev_c) and (r_open <= -p4 / 100.0),
-            cl <= (prev_c - lim + 0.01),
-        ]
-        g_txt, r_txt, s_txt = "GD/同値", "GU", f"{tag}S安"
-    labels = [
-        f"①{tag}代金({t_oku:g}億)",
-        f"②{prev_lbl}比({sgn}{p1:g}%)",
-        f"③{g_txt}寄り比({sgn}{p2:g}%)",
-        f"④{r_txt}{prev_lbl}比({sgn}{p3:g}%)",
-        f"⑤{r_txt}寄り比({sgn}{p4:g}%)",
-        f"⑥{s_txt}",
+import pandas as pd
+import requests
+import streamlit as st
+import yfinance as yf
+from bs4 import BeautifulSoup
+
+st.set_page_config(page_title="東証リアルタイムスクリーナー", layout="wide")
+st.title("⚡ 東証リアルタイム・スクリーナー")
+st.markdown(
+    """
+    <style>
+    div[data-testid='stNumberInput']{max-width:92px;}
+    div[data-testid='stNumberInput'] button{display:none;}
+    .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
+    .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
+    .st-key-grp_c{background:rgba(245,158,11,0.08);border:1.5px solid #f59e0b !important;border-radius:10px;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+@st.cache_data
+def get_jpx_tickers():
+    files = sorted(glob.glob("*.xls*") + glob.glob("*.csv"))
+    if not files:
+        st.warning("Excel/CSVがありません。")
+        return pd.DataFrame()
+    cols = ["コード", "銘柄名", "市場・商品区分"]
+    for f in files:
+        try:
+            df = pd.read_csv(f) if f.endswith(".csv") else pd.read_excel(f, engine="openpyxl" if f.endswith(".xlsx") else "xlrd")
+            df.columns = df.columns.astype(str).str.strip()
+            if all(c in df.columns for c in cols):
+                df["コード"] = df["コード"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                m = "市場・商品区分"
+                df = df[df[m].str.contains("プライム|スタンダード|グロース", na=False)]
+                df = df[~df[m].str.contains("ETF|ETN|REIT|インフラ|出資証券|TOKYO PRO", na=False)]
+                return df[cols].dropna(subset=["コード"]).drop_duplicates(subset=["コード"])
+        except Exception:
+            continue
+    st.error("有効なJPX一覧がありません。")
+    return pd.DataFrame()
+
+def get_price_limit(p):
+    table = [
+        (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
+        (1500, 300), (2000, 400), (3000, 500), (5000, 700), (7000, 1000),
+        (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000),
+        (50000, 7000), (70000, 10000), (100000, 15000), (150000, 30000),
+        (200000, 40000), (300000, 50000), (500000, 70000), (700000, 100000),
+        (1000000, 150000), (1500000, 300000), (2000000, 400000),
+        (3000000, 500000), (5000000, 700000), (7000000, 1000000),
+        (10000000, 1500000), (15000000, 3000000), (20000000, 4000000),
+        (30000000, 5000000), (50000000, 7000000),
     ]
-    ok_t = conds[0] if flags[0] else True
-    ok_or = any(r for r, f in zip(conds[1:], flags[1:]) if f) if any(flags[1:]) else True
-    if not (ok_t and ok_or):
-        return False, []
-    return True, [lb for r, f, lb in zip(conds, flags, labels) if f and r]
+    return next((lim for price, lim in table if p < price), 10000000)
+
+def _num(text):
+    m = re.search(r"[\d,]+(?:\.\d+)?", text or "")
+    return float(m.group(0).replace(",", "")) if m else None
+
+def fetch_jp_realtime(code):
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36",
+        "Accept-Language": "ja,en-US;q=0.9",
+    }
+    try:
+        time.sleep(0.3)
+        res = requests.get(f"https://kabutan.jp{code}", headers=headers, timeout=5)
+        if res.status_code != 200:
+            return None
+        soup = BeautifulSoup(res.text, "html.parser")
+        c_el = soup.select_one("span.kabuka")
+        c_val = _num(c_el.get_text()) if c_el else None
+        o_val = h_val = l_val = v_val = t_val = None
+        for th in soup.find_all("th"):
+            lbl, td = th.get_text(strip=True), th.find_next_sibling("td")
+            raw = td.get_text(" ", strip=True) if td else ""
+            val = _num(raw)
+            if val is None:
+                continue
+            if lbl == "始値":
+                o_val = val
+            elif lbl == "高値":
+                h_val = val
+            elif lbl == "安値":
+                l_val = val
+            elif lbl == "出来高":
+                v_val = val
+            elif lbl == "売買代金":
+                t_val = val * (100_000_000 if "億" in raw else (1_000 if "千" in raw else 1_000_000))
+        if c_val and o_val and v_val and v_val > 0:
+            t_val = t_val or ((o_val + (h_val or o_val) + (l_val or o_val) + c_val) / 4.0) * v_val
+            return {"open": o_val, "close": c_val, "vol": v_val, "turn": t_val, "src": "株探即時"}
+    except Exception:
+        pass
+    return None
 jpx_df = get_jpx_tickers()
 
 with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
