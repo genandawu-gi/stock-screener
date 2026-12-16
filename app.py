@@ -109,8 +109,8 @@ def render_group(col, key, title, prev_lbl, is_up, use_default, defaults):
         ("① 売買代金必須(億)", True, 5.0),
         (f"② {prev_lbl}比(％)", False, 10.0),
         (f"③ {gap_lbl}寄り比(％)", False, 10.0),
-        (f"④ {rev_lbl}＆{prev_lbl}比(％)", False, 10.0),
-        (f"⑤ {rev_lbl}寄り比(％)", False, 10.0),
+        (f"④ {rev_lbl}寄り比(％)", False, 10.0),
+        (f"⑤ {rev_lbl}＆{prev_lbl}比(％)", False, 10.0),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
         use = st.checkbox(title, value=use_default, key=f"use_{key}")
@@ -151,8 +151,8 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
             tv >= mt,
             r_prev >= p1 / 100.0,
             (op >= prev_c) and (r_open >= p2 / 100.0),
-            (op < prev_c) and (r_prev >= p3 / 100.0),
-            (op < prev_c) and (r_open >= p4 / 100.0),
+            (op < prev_c) and (r_open >= p3 / 100.0),
+            (op < prev_c) and (r_prev >= p4 / 100.0),
             cl >= (prev_c + lim - 0.01),
         ]
         g_txt, r_txt, s_txt = "GU/同値", "GD", f"{tag}S高"
@@ -161,8 +161,8 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
             tv >= mt,
             r_prev <= -p1 / 100.0,
             (op <= prev_c) and (r_open <= -p2 / 100.0),
-            (op > prev_c) and (r_prev <= -p3 / 100.0),
-            (op > prev_c) and (r_open <= -p4 / 100.0),
+            (op > prev_c) and (r_open <= -p3 / 100.0),
+            (op > prev_c) and (r_prev <= -p4 / 100.0),
             cl <= (prev_c - lim + 0.01),
         ]
         g_txt, r_txt, s_txt = "GD/同値", "GU", f"{tag}S安"
@@ -170,8 +170,8 @@ def eval_group(cfg, prev_c, op, cl, turn, is_up, tag, prev_lbl):
         f"①{tag}代金({t_oku:g}億)",
         f"②{prev_lbl}比({sgn}{p1:g}%)",
         f"③{g_txt}寄り比({sgn}{p2:g}%)",
-        f"④{r_txt}{prev_lbl}比({sgn}{p3:g}%)",
-        f"⑤{r_txt}寄り比({sgn}{p4:g}%)",
+        f"④{r_txt}寄り比({sgn}{p3:g}%)",
+        f"⑤{r_txt}{prev_lbl}比({sgn}{p4:g}%)",
         f"⑥{s_txt}",
     ]
     ok_t = conds[0] if flags[0] else True
@@ -200,13 +200,13 @@ with st.expander("⚙️ スクリーニング条件・設定", expanded=True):
     min_price = st.number_input("最低株価フィルタ (円超)", min_value=0, value=100, step=10)
     is_up = "上昇" in direction
     use_jp_rt = "2段階リアルタイム" in rt_mode
-    st.caption("判定：有効なグループすべてのAND（各グループ内：①必須AND かつ ②〜⑥OR）")
+    st.caption("判定：有効なA・B・CすべてのAND（各内：①必須AND かつ ②〜⑥OR）")
     ga, gb, gc = st.columns(3)
     off6 = [False] * 6
-    on5 = [False, False, False, False, True, False]
-    cfg_a = render_group(ga, "a", "🅰️ グループA（2日前）を有効にする", "3日前", is_up, False, off6)
-    cfg_b = render_group(gb, "b", "🅱️ グループB（1日前）を有効にする", "2日前", is_up, True, on5)
-    cfg_c = render_group(gc, "c", "🇨 グループC（当日）を有効にする", "前日", is_up, True, on5)
+    on34 = [False, False, True, True, False, False]
+    cfg_a = render_group(ga, "a", "🅰️ A（2日前）を有効にする", "3日前", is_up, False, off6)
+    cfg_b = render_group(gb, "b", "🅱️ B（1日前）を有効にする", "2日前", is_up, True, on34)
+    cfg_c = render_group(gc, "c", "🇨 C（当日）を有効にする", "前日", is_up, True, on34)
 
 target_df = pd.DataFrame()
 if not jpx_df.empty:
@@ -228,7 +228,7 @@ if st.button("🚀 リアルタイムスクリーニング開始", type="primary
     now_jst = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
     today_jst = now_jst.date()
     if (now_jst.weekday() >= 5 or now_jst.hour < 9) and uc:
-        st.info("ℹ️ 市場開場前または休場日のため、当日（グループC）のデータが未確定の場合があります。")
+        st.info("ℹ️ 市場開場前または休場日のため、当日（C）のデータが未確定の場合があります。")
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     codes = target_df["コード"].tolist()
     bsz = 250
