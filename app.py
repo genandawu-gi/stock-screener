@@ -15,8 +15,28 @@ st.title("⚡ 東証リアルタイム・スクリーナー")
 st.markdown(
     """
     <style>
-    div[data-testid='stNumberInput']{max-width:74px;}
+    div[data-testid='stNumberInput']{max-width:78px;}
     div[data-testid='stNumberInput'] button{display:none;}
+    .st-key-grp_a div[data-testid='stNumberInput'],
+    .st-key-grp_b div[data-testid='stNumberInput'],
+    .st-key-grp_c div[data-testid='stNumberInput']{max-width:38px;width:38px;}
+    .st-key-grp_a div[data-testid='stNumberInput'] > div,
+    .st-key-grp_b div[data-testid='stNumberInput'] > div,
+    .st-key-grp_c div[data-testid='stNumberInput'] > div{
+        border-radius:0;border-left:none;border-right:none;height:28px;min-height:28px;
+    }
+    .st-key-grp_a div[data-testid='stNumberInput'] input,
+    .st-key-grp_b div[data-testid='stNumberInput'] input,
+    .st-key-grp_c div[data-testid='stNumberInput'] input{
+        padding:0 2px;text-align:center;font-size:13px;height:26px;
+    }
+    div[class*='st-key-step_']{gap:0 !important;}
+    div[class*='st-key-step_'] button{
+        min-height:28px;height:28px;width:24px;min-width:24px;padding:0;font-size:13px;line-height:1;
+    }
+    div[class*='_dec_'] button{border-radius:6px 0 0 6px;}
+    div[class*='_inc_'] button{border-radius:0 6px 6px 0;}
+    div[class*='_bulk_'] button{min-height:26px;height:26px;padding:0 8px;font-size:12px;}
     .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
     .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
     .st-key-grp_c{background:rgba(245,158,11,0.08);border:1.5px solid #f59e0b !important;border-radius:10px;}
@@ -115,7 +135,7 @@ def fetch_jp_realtime(code):
         pass
     return None
 def _clamp_pct(val):
-    return round(min(100.0, max(0.1, float(val))), 2)
+    return round(min(99.0, max(0.1, float(val))), 2)
 
 
 def _set_group_checks(key, state):
@@ -157,7 +177,6 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                 args=(key, False),
                 disabled=not use,
             )
-        with st.container(horizontal=True, vertical_alignment="center"):
             st.button(
                 "−1%",
                 key=f"{key}_bulk_dec",
@@ -175,36 +194,45 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         chks, vals = [], []
         for idx, (lbl, dval) in enumerate(rows):
             vkey = f"{key}_v{idx}"
-            with st.container(horizontal=True, vertical_alignment="center"):
+            with st.container(
+                horizontal=True,
+                vertical_alignment="center",
+                horizontal_alignment="distribute",
+            ):
                 c = st.checkbox(lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use)
                 chks.append(c)
-                st.button(
-                    "−",
-                    key=f"{key}_dec_{idx}",
-                    on_click=_step_value,
-                    args=(vkey, -1.0),
-                    disabled=not use,
-                )
-                v = st.number_input(
-                    vkey,
-                    min_value=0.1,
-                    max_value=100.0,
-                    value=dval,
-                    step=1.0,
-                    format="%g",
-                    key=vkey,
-                    disabled=not use,
-                    label_visibility="collapsed",
-                    width=66,
-                )
-                vals.append(v)
-                st.button(
-                    "＋",
-                    key=f"{key}_inc_{idx}",
-                    on_click=_step_value,
-                    args=(vkey, 1.0),
-                    disabled=not use,
-                )
+                with st.container(
+                    horizontal=True,
+                    vertical_alignment="center",
+                    key=f"step_{key}_{idx}",
+                ):
+                    st.button(
+                        "−",
+                        key=f"{key}_dec_{idx}",
+                        on_click=_step_value,
+                        args=(vkey, -1.0),
+                        disabled=not use,
+                    )
+                    v = st.number_input(
+                        vkey,
+                        min_value=0.1,
+                        max_value=99.0,
+                        value=dval,
+                        step=1.0,
+                        format="%g",
+                        key=vkey,
+                        disabled=not use,
+                        label_visibility="collapsed",
+                        width=38,
+                    )
+                    vals.append(v)
+                    st.button(
+                        "＋",
+                        key=f"{key}_inc_{idx}",
+                        on_click=_step_value,
+                        args=(vkey, 1.0),
+                        disabled=not use,
+                    )
         c3 = st.checkbox("④S高/S安", value=defaults[3], key=f"{key}_c3", disabled=not use)
         chks.append(c3)
     return {"use": use, "chk": chks, "val": vals}
