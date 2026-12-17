@@ -528,7 +528,8 @@ if "up_df" in st.session_state:
     )
     st.subheader(f"📈 上昇 (+) — {len(up_df)}件")
     if not up_df.empty:
-        st.dataframe(up_df, use_container_width=True, hide_index=True)
+        up_h = (len(up_df) + 1) * 35 + 18
+        st.dataframe(up_df, use_container_width=True, hide_index=True, height=up_h)
         up_csv = up_df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("📥 上昇CSV", up_csv, "tse_up.csv", "text/csv")
     else:
@@ -536,7 +537,8 @@ if "up_df" in st.session_state:
 
     st.subheader(f"📉 下落 (-) — {len(dn_df)}件")
     if not dn_df.empty:
-        st.dataframe(dn_df, use_container_width=True, hide_index=True)
+        dn_h = (len(dn_df) + 1) * 35 + 18
+        st.dataframe(dn_df, use_container_width=True, hide_index=True, height=dn_h)
         dn_csv = dn_df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("📥 下落CSV", dn_csv, "tse_down.csv", "text/csv")
     else:
