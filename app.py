@@ -79,8 +79,13 @@ def fetch_jp_realtime(code):
     }
     try:
         time.sleep(0.3)
-        url = f"https://kabutan.jp{code}"
-        res = requests.get(url, headers=headers, timeout=5)
+        base = "https://kabutan.jp"
+        res = requests.get(
+            base + "/stock/",
+            params={"code": code},
+            headers=headers,
+            timeout=5,
+        )
         if res.status_code != 200:
             return None
         soup = BeautifulSoup(res.text, "html.parser")
@@ -286,7 +291,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
     pbar, stxt = st.progress(0), st.empty()
-    need_1m = uc and (not use_jp_rt)
+    need_1m = uc and ((not use_jp_rt) or (not ua and not ub))
     need_len = 4 if ua else (3 if ub else 2)
     candidates = []
 
