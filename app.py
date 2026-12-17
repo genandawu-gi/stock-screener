@@ -1,6 +1,7 @@
 import datetime
 import glob
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -8,7 +9,6 @@ import pandas as pd
 import requests
 import streamlit as st
 import yfinance as yf
-from bs4 import BeautifulSoup
 
 st.set_page_config(page_title="東証リアルタイムスクリーナー", layout="wide")
 st.title("⚡ 東証リアルタイム・スクリーナー")
@@ -24,6 +24,26 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+_THREAD_LOCAL = threading.local()
+_RE_NUM = re.compile(r"[\d,]+(?:\.\d+)?")
+_RE_KABUKA = re.compile(r'<span[^>]*class=["\'][^"\']*\bkabuka\b[^"\']*["\'][^>]*>(.*?)</span>', re.S)
+_RE_OPEN = re.compile(r"<th[^>]*>\s*始値\s*</th>\s*<td[^>]*>(.*?)</td>", re.S)
+_RE_TAG = re.compile(r"<[^>]+>")
+
+
+def _get_session():
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(
+            {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
+                "Accept-Language": "ja,en-US;q=0.9",
+            }
+        )
+        _THREAD_LOCAL.session = sess
+    return sess
 
 
 @st.cache_data
@@ -67,36 +87,28 @@ def get_price_limit(p):
     return next((lim for price, lim in table if p < price), 10000000)
 
 
-def _num(text):
-    m = re.search(r"[\d,]+(?:\.\d+)?", text or "")
+def _num_html(fragment):
+    plain = _RE_TAG.sub(" ", fragment or "")
+    m = _RE_NUM.search(plain)
     return float(m.group(0).replace(",", "")) if m else None
 
 
 def fetch_jp_realtime(code):
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
-        "Accept-Language": "ja,en-US;q=0.9",
-    }
     try:
         time.sleep(0.3)
         base = "https://kabutan.jp"
-        res = requests.get(
+        res = _get_session().get(
             base + "/stock/",
             params={"code": code},
-            headers=headers,
             timeout=5,
         )
         if res.status_code != 200:
             return None
-        soup = BeautifulSoup(res.text, "html.parser")
-        c_el = soup.select_one("span.kabuka")
-        c_val = _num(c_el.get_text()) if c_el else None
-        o_val = None
-        for th in soup.find_all("th"):
-            if th.get_text(strip=True) == "始値":
-                td = th.find_next_sibling("td")
-                o_val = _num(td.get_text(" ", strip=True) if td else "")
-                break
+        html = res.text
+        mc = _RE_KABUKA.search(html)
+        mo = _RE_OPEN.search(html)
+        c_val = _num_html(mc.group(1)) if mc else None
+        o_val = _num_html(mo.group(1)) if mo else None
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "株探即時"}
     except Exception:
@@ -238,10 +250,46 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             labels.append(f"⑤{s_txt}")
     matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
+
+
+def _download_daily_chunk(bcodes):
+    tks = [f"{c}.T" for c in bcodes]
+    try:
+        d_day = yf.download(
+            tks,
+            period="7d",
+            interval="1d",
+            group_by="ticker",
+            progress=False,
+            threads=False,
+        )
+    except Exception:
+        return {}
+    if d_day is None or d_day.empty:
+        return {}
+    multi_day = isinstance(d_day.columns, pd.MultiIndex)
+    top_cols = set(d_day.columns.get_level_values(0)) if multi_day else set()
+    out = {}
+    for code in bcodes:
+        ts = f"{code}.T"
+        try:
+            if multi_day and ts not in top_cols:
+                continue
+            df = (d_day[ts] if multi_day else d_day)[["Open", "Close"]].dropna(subset=["Close"])
+            if len(df) < 2:
+                continue
+            out[code] = (
+                df.index[-1].strftime("%Y-%m-%d"),
+                df["Open"].to_numpy(dtype=float),
+                df["Close"].to_numpy(dtype=float),
+            )
+        except Exception:
+            continue
+    return out
 jpx_df = get_jpx_tickers()
 
 with st.expander("⚙️ 条件・設定", expanded=True):
-    c1_ui, c2_ui, c3_ui = st.columns([1.6, 1.3, 0.9])
+    c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
     markets = [
         "東証全株式（プライム・スタンダード・グロース）",
         "プライムのみ",
@@ -249,9 +297,15 @@ with st.expander("⚙️ 条件・設定", expanded=True):
         "グロースのみ",
     ]
     market_opt = c1_ui.selectbox("対象市場", markets)
-    modes = ["🔴 2段階（株探即時）", "⚡ 一括（yfinance1分足）"]
+    modes = ["🔴 2段階（株探即時）", "⚡ 一括（日足キャッシュ）"]
     rt_mode = c2_ui.selectbox("取得方式", modes)
     min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
+    with c4_ui:
+        st.write("")
+        if st.button("🔄 再取得"):
+            st.session_state.pop("daily_cache", None)
+            st.session_state.pop("rt_cache", None)
+            st.toast("日足・株探キャッシュをクリアしました")
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：②〜⑤のOR）")
     ga, gb, gc = st.columns(3)
@@ -282,138 +336,126 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     t0_sec = time.time()
     jst = datetime.timezone(datetime.timedelta(hours=9))
     now_jst = datetime.datetime.now(jst)
-    today_jst = now_jst.date()
+    today_str = now_jst.date().strftime("%Y-%m-%d")
     if (now_jst.weekday() >= 5 or now_jst.hour < 9) and uc:
         st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
 
     only_c = uc and (not ua) and (not ub)
     run_jp_rt = uc and use_jp_rt and (not only_c)
     if only_c and use_jp_rt:
-        st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし1分足一括で高速スキャンします。")
+        st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし日足で高速スキャンします。")
+
+    d_cache = st.session_state.get("daily_cache")
+    if (
+        d_cache
+        and d_cache.get("day") == today_str
+        and (time.time() - d_cache.get("ts", 0)) < 900
+    ):
+        all_daily = d_cache["data"]
+    else:
+        all_codes = jpx_df["コード"].tolist()
+        bsz = 500
+        chunks = [all_codes[i : i + bsz] for i in range(0, len(all_codes), bsz)]
+        pbar, stxt = st.progress(0), st.empty()
+        all_daily = {}
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            for idx, part in enumerate(ex.map(_download_daily_chunk, chunks), start=1):
+                all_daily.update(part)
+                stxt.text(f"① 全銘柄日足を並列取得中... ({idx}/{len(chunks)})")
+                pbar.progress(idx / len(chunks))
+        pbar.empty()
+        stxt.empty()
+        if all_daily:
+            st.session_state["daily_cache"] = {
+                "day": today_str,
+                "ts": time.time(),
+                "data": all_daily,
+            }
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
-    codes = target_df["コード"].tolist()
-    bsz = 250
-    tot_b = (len(codes) + bsz - 1) // bsz
-    pbar, stxt = st.progress(0), st.empty()
-    need_1m = uc and (not run_jp_rt)
     need_len = 4 if ua else (3 if ub else 2)
     candidates = []
 
-    for bi in range(tot_b):
-        bcodes = codes[bi * bsz : (bi + 1) * bsz]
-        tks = [f"{c}.T" for c in bcodes]
-        done = min((bi + 1) * bsz, len(codes))
-        stxt.text(f"① スキャン中... ({done:,}/{len(codes):,})")
-        try:
-            d_day = yf.download(
-                tks,
-                period="7d",
-                interval="1d",
-                group_by="ticker",
-                progress=False,
-                threads=True,
-            )
-            d_1m = (
-                yf.download(
-                    tks,
-                    period="1d",
-                    interval="1m",
-                    group_by="ticker",
-                    progress=False,
-                    threads=True,
-                )
-                if need_1m
-                else None
-            )
-        except Exception:
-            pbar.progress((bi + 1) / tot_b)
+    for code in target_df["コード"]:
+        item = all_daily.get(code)
+        if item is None:
             continue
-
-        multi_day = isinstance(d_day.columns, pd.MultiIndex)
-        multi_1m = isinstance(d_1m.columns, pd.MultiIndex) if d_1m is not None else False
-
-        for code in bcodes:
-            ts = f"{code}.T"
-            try:
-                if multi_day and ts not in d_day.columns.get_level_values(0):
-                    continue
-                df = (d_day[ts] if multi_day else d_day).dropna(subset=["Close"])
-                if len(df) < need_len:
-                    continue
-                op_l, cl_l = df["Open"].tolist(), df["Close"].tolist()
-                has_today = df.index[-1].date() >= today_jst
-                i0, i1, i2, i3 = (-1, -2, -3, -4) if has_today else (None, -1, -2, -3)
-                req_idx = abs(i3) if ua else (abs(i2) if ub else abs(i1))
-                if len(df) < req_idx:
-                    continue
-                c1 = float(cl_l[i1])
-                if c1 <= min_price or c1 <= 0:
-                    continue
-                c3 = float(cl_l[i3]) if ua else None
-                o2, c2 = (float(op_l[i2]), float(cl_l[i2])) if (ua or ub) else (None, None)
-                o1 = float(op_l[i1]) if ub else None
-                o0, c0 = (
-                    (float(op_l[i0]), float(cl_l[i0])) if (uc and i0 is not None) else (None, None)
-                )
-                if need_1m and d_1m is not None:
-                    try:
-                        has_1m = multi_1m and ts in d_1m.columns.get_level_values(0)
-                        raw1 = d_1m[ts] if has_1m else (pd.DataFrame() if multi_1m else d_1m)
-                        df1 = raw1.dropna(subset=["Close"])
-                        if not df1.empty and df1.index[-1].date() >= today_jst:
-                            o0 = float(df1["Open"].iloc[0])
-                            c0 = float(df1["Close"].iloc[-1])
-                            has_today = True
-                    except Exception:
-                        pass
-                dir_hits = {}
-                for is_up in (True, False):
-                    ok_a, ma = (
-                        eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前")
-                        if ua
-                        else (True, [])
-                    )
-                    ok_b, mb = (
-                        eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前")
-                        if ub
-                        else (True, [])
-                    )
-                    if not (ok_a and ok_b):
-                        continue
-                    if only_c:
-                        if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
-                            continue
-                    dir_hits[is_up] = (ma, mb)
-                if not dir_hits:
-                    continue
-                candidates.append(
-                    {
-                        "code": code,
-                        "c3": c3,
-                        "c2": c2,
-                        "c1": c1,
-                        "o0": o0,
-                        "c0": c0,
-                        "has_today": has_today,
-                        "dir_hits": dir_hits,
-                    }
-                )
-            except Exception:
+        last_dt, op_a, cl_a = item
+        n_rows = len(cl_a)
+        if n_rows < need_len:
+            continue
+        has_today = last_dt >= today_str
+        i0, i1, i2, i3 = (-1, -2, -3, -4) if has_today else (None, -1, -2, -3)
+        req_idx = abs(i3) if ua else (abs(i2) if ub else abs(i1))
+        if n_rows < req_idx:
+            continue
+        c1 = float(cl_a[i1])
+        if c1 <= min_price or c1 <= 0:
+            continue
+        c3 = float(cl_a[i3]) if ua else None
+        o2, c2 = (float(op_a[i2]), float(cl_a[i2])) if (ua or ub) else (None, None)
+        o1 = float(op_a[i1]) if ub else None
+        o0, c0 = (
+            (float(op_a[i0]), float(cl_a[i0])) if (uc and i0 is not None) else (None, None)
+        )
+        dir_hits = {}
+        for is_up in (True, False):
+            ok_a, ma = (
+                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前")
+                if ua
+                else (True, [])
+            )
+            ok_b, mb = (
+                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前")
+                if ub
+                else (True, [])
+            )
+            if not (ok_a and ok_b):
                 continue
-        pbar.progress((bi + 1) / tot_b)
+            if only_c:
+                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
+                    continue
+            dir_hits[is_up] = (ma, mb)
+        if not dir_hits:
+            continue
+        candidates.append(
+            {
+                "code": code,
+                "c3": c3,
+                "c2": c2,
+                "c1": c1,
+                "o0": o0,
+                "c0": c0,
+                "has_today": has_today,
+                "dir_hits": dir_hits,
+            }
+        )
     rt_map = {}
-    rt_ok, rt_ng = 0, 0
+    rt_ok, rt_ng, rt_cached = 0, 0, 0
     if run_jp_rt and candidates:
-        stxt.text(f"② 株探取得中... ({len(candidates)}件)")
-        cand_codes = [c["code"] for c in candidates]
-        with ThreadPoolExecutor(max_workers=2) as ex:
-            for cd, rt in zip(cand_codes, ex.map(fetch_jp_realtime, cand_codes)):
-                if rt:
-                    rt_map[cd] = rt
-                    rt_ok += 1
-                else:
-                    rt_ng += 1
+        rt_store = st.session_state.setdefault("rt_cache", {})
+        now_ts = time.time()
+        to_fetch = []
+        for c in candidates:
+            cd = c["code"]
+            hit = rt_store.get(cd)
+            if hit and (now_ts - hit[0]) < 60:
+                rt_map[cd] = hit[1]
+                rt_cached += 1
+            else:
+                to_fetch.append(cd)
+        if to_fetch:
+            stxt = st.empty()
+            stxt.text(f"② 株探取得中... ({len(to_fetch)}件 / キャッシュ:{rt_cached}件)")
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                for cd, rt in zip(to_fetch, ex.map(fetch_jp_realtime, to_fetch)):
+                    if rt:
+                        rt_map[cd] = rt
+                        rt_store[cd] = (time.time(), rt)
+                        rt_ok += 1
+                    else:
+                        rt_ng += 1
+            stxt.empty()
 
     up_hits, dn_hits = [], []
     for it in candidates:
@@ -458,12 +500,10 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 row["合致C"] = ", ".join(mc)
             (up_hits if is_up else dn_hits).append(row)
 
-    pbar.empty()
-    stxt.empty()
     sort_col = "当日比(%)" if uc else ("1日前比(%)" if ub else "2日前比(%)")
     st.session_state["elapsed"] = time.time() - t0_sec
     st.session_state["cand_count"] = len(candidates)
-    st.session_state["rt_stats"] = (run_jp_rt, rt_ok, rt_ng)
+    st.session_state["rt_stats"] = (run_jp_rt, rt_ok, rt_ng, rt_cached)
     st.session_state["up_df"] = (
         pd.DataFrame(up_hits).sort_values(by=sort_col, ascending=False)
         if up_hits
@@ -478,8 +518,8 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
 if "up_df" in st.session_state:
     el = st.session_state.get("elapsed", 0)
     cc = st.session_state.get("cand_count", 0)
-    ran_rt, ok_n, ng_n = st.session_state.get("rt_stats", (False, 0, 0))
-    rt_txt = f" / 株探 成功:{ok_n} 失敗:{ng_n}" if ran_rt else ""
+    ran_rt, ok_n, ng_n, ch_n = st.session_state.get("rt_stats", (False, 0, 0, 0))
+    rt_txt = f" / 株探 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
     up_df = st.session_state["up_df"]
     dn_df = st.session_state["dn_df"]
     st.success(
