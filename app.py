@@ -102,7 +102,7 @@ def _clamp_pct(val):
 
 
 def _set_group_checks(key, state):
-    for i in range(5):
+    for i in range(4):
         st.session_state[f"{key}_c{i}"] = state
 
 
@@ -112,17 +112,16 @@ def _step_value(state_key, delta):
 
 
 def _step_group_values(key, delta):
-    for i in range(4):
+    for i in range(3):
         sk = f"{key}_v{i}"
         st.session_state[sk] = _clamp_pct(st.session_state.get(sk, 5.0) + delta)
 
 
 def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
     rows = [
-        (f"①{prev_lbl}比(±％)", dvals[0]),
-        ("②順寄比(±％)", dvals[1]),
-        ("③逆寄比(±％)", dvals[2]),
-        (f"④逆&{prev_lbl}比(±％)", dvals[3]),
+        ("②順寄比(±％)", dvals[0]),
+        ("③逆寄比(±％)", dvals[1]),
+        (f"④逆&{prev_lbl}比(±％)", dvals[2]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -189,48 +188,50 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                     args=(vkey, 1.0),
                     disabled=not use,
                 )
-        c4 = st.checkbox("⑤S高/S安", value=defaults[4], key=f"{key}_c4", disabled=not use)
-        chks.append(c4)
-        vals.append(0.0)
+        c3 = st.checkbox("⑤S高/S安", value=defaults[3], key=f"{key}_c3", disabled=not use)
+        chks.append(c3)
     return {"use": use, "chk": chks, "val": vals}
 
 
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
-    flags = cfg["chk"]
-    if not cfg["use"] or not any(flags):
+    f2, f3, f4, f5 = cfg["chk"]
+    if not cfg["use"] or not (f2 or f3 or f4 or f5):
         return True, []
     if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
         return False, []
-    p1, p2, p3, p4, _ = cfg["val"]
-    lim = get_price_limit(prev_c)
-    r_prev, r_open = (cl - prev_c) / prev_c, (cl - op) / op
+    p2, p3, p4 = cfg["val"]
+    r_open = (cl - op) / op
     sgn = "+" if is_up else "-"
+    conds, labels = [], []
     if is_up:
-        conds = [
-            r_prev >= p1 / 100.0,
-            (op >= prev_c) and (r_open >= p2 / 100.0),
-            (op < prev_c) and (r_open >= p3 / 100.0),
-            (op < prev_c) and (r_prev >= p4 / 100.0),
-            cl >= (prev_c + lim - 0.01),
-        ]
         g_txt, r_txt, s_txt = "GU/同", "GD", f"{tag}S高"
+        if f2:
+            conds.append((op >= prev_c) and (r_open >= p2 / 100.0))
+            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
+        if f3:
+            conds.append((op < prev_c) and (r_open >= p3 / 100.0))
+            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
+        if f4:
+            conds.append((op < prev_c) and ((cl - prev_c) / prev_c >= p4 / 100.0))
+            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+        if f5:
+            conds.append(cl >= (prev_c + get_price_limit(prev_c) - 0.01))
+            labels.append(f"⑤{s_txt}")
     else:
-        conds = [
-            r_prev <= -p1 / 100.0,
-            (op <= prev_c) and (r_open <= -p2 / 100.0),
-            (op > prev_c) and (r_open <= -p3 / 100.0),
-            (op > prev_c) and (r_prev <= -p4 / 100.0),
-            cl <= (prev_c - lim + 0.01),
-        ]
         g_txt, r_txt, s_txt = "GD/同", "GU", f"{tag}S安"
-    labels = [
-        f"①{prev_lbl}比({sgn}{p1:g}%)",
-        f"②{g_txt}寄比({sgn}{p2:g}%)",
-        f"③{r_txt}寄比({sgn}{p3:g}%)",
-        f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)",
-        f"⑤{s_txt}",
-    ]
-    matched = [lb for r, f, lb in zip(conds, flags, labels) if f and r]
+        if f2:
+            conds.append((op <= prev_c) and (r_open <= -p2 / 100.0))
+            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
+        if f3:
+            conds.append((op > prev_c) and (r_open <= -p3 / 100.0))
+            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
+        if f4:
+            conds.append((op > prev_c) and ((cl - prev_c) / prev_c <= -p4 / 100.0))
+            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+        if f5:
+            conds.append(cl <= (prev_c - get_price_limit(prev_c) + 0.01))
+            labels.append(f"⑤{s_txt}")
+    matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
 jpx_df = get_jpx_tickers()
 
@@ -247,10 +248,10 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     rt_mode = c2_ui.selectbox("取得方式", modes)
     min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
     use_jp_rt = "2段階" in rt_mode
-    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
+    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：②〜⑤のOR）")
     ga, gb, gc = st.columns(3)
-    on23 = [False, True, True, False, False]
-    d_all = [5.0, 5.0, 5.0, 5.0]
+    on23 = [True, True, False, False]
+    d_all = [5.0, 5.0, 5.0]
     cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on23, d_all)
     cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on23, d_all)
     cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on23, d_all)
@@ -285,7 +286,8 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     bsz = 250
     tot_b = (len(codes) + bsz - 1) // bsz
     pbar, stxt = st.progress(0), st.empty()
-    need_1m = not use_jp_rt
+    need_1m = uc and (not use_jp_rt)
+    need_len = 4 if ua else (3 if ub else 2)
     candidates = []
 
     for bi in range(tot_b):
@@ -296,7 +298,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         try:
             d_day = yf.download(
                 tks,
-                period="10d",
+                period="7d",
                 interval="1d",
                 group_by="ticker",
                 progress=False,
@@ -327,18 +329,22 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 if multi_day and ts not in d_day.columns.get_level_values(0):
                     continue
                 df = (d_day[ts] if multi_day else d_day).dropna(subset=["Close"])
-                if len(df) < 4:
+                if len(df) < need_len:
                     continue
                 op_l, cl_l = df["Open"].tolist(), df["Close"].tolist()
                 has_today = df.index[-1].date() >= today_jst
                 i0, i1, i2, i3 = (-1, -2, -3, -4) if has_today else (None, -1, -2, -3)
-                if len(df) < abs(i3):
+                req_idx = abs(i3) if ua else (abs(i2) if ub else abs(i1))
+                if len(df) < req_idx:
                     continue
-                c3 = float(cl_l[i3])
-                o2, c2 = float(op_l[i2]), float(cl_l[i2])
-                o1, c1 = float(op_l[i1]), float(cl_l[i1])
+                c1 = float(cl_l[i1])
+                if c1 <= min_price or c1 <= 0:
+                    continue
+                c3 = float(cl_l[i3]) if ua else None
+                o2, c2 = (float(op_l[i2]), float(cl_l[i2])) if (ua or ub) else (None, None)
+                o1 = float(op_l[i1]) if ub else None
                 o0, c0 = (
-                    (float(op_l[i0]), float(cl_l[i0])) if i0 is not None else (None, None)
+                    (float(op_l[i0]), float(cl_l[i0])) if (uc and i0 is not None) else (None, None)
                 )
                 if need_1m and d_1m is not None:
                     try:
@@ -351,8 +357,6 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                             has_today = True
                     except Exception:
                         pass
-                if min(c3, o2, c2, o1, c1) <= 0 or c1 <= min_price:
-                    continue
                 dir_hits = {}
                 for is_up in (True, False):
                     ok_a, ma = (
@@ -389,7 +393,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 continue
         pbar.progress((bi + 1) / tot_b)
     rt_map = {}
-    if use_jp_rt and candidates:
+    if uc and use_jp_rt and candidates:
         stxt.text(f"② 株探取得中... ({len(candidates)}件)")
         cand_codes = [c["code"] for c in candidates]
         with ThreadPoolExecutor(max_workers=2) as ex:
@@ -397,7 +401,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 if rt:
                     rt_map[cd] = rt
 
-    hits = []
+    up_hits, dn_hits = [], []
     for it in candidates:
         code = it["code"]
         o0, c0 = it["o0"], it["c0"]
@@ -405,7 +409,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         if code in rt_map:
             rt = rt_map[code]
             o0, c0, src_tag, has_today = rt["open"], rt["close"], rt["src"], True
-        if (uc and not has_today) or (c0 is not None and c0 <= min_price):
+        if uc and ((not has_today) or (c0 is not None and c0 <= min_price)):
             continue
         c3, c2, c1 = it["c3"], it["c2"], it["c1"]
         for is_up, (ma, mb) in it["dir_hits"].items():
@@ -416,49 +420,67 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
             )
             if not ok_c:
                 continue
-            r0 = round((c0 - c1) / c1 * 100, 2) if c0 is not None else None
-            ro = round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None
-            hits.append(
-                {
-                    "方向": "上昇(+)" if is_up else "下落(-)",
-                    "コード": code,
-                    "銘柄名": name_map.get(code, ""),
-                    "取得": src_tag if has_today else "前日確定",
-                    "2日前比(%)": round((c2 - c3) / c3 * 100, 2),
-                    "前日終値": round(c1, 1),
-                    "1日前比(%)": round((c1 - c2) / c2 * 100, 2),
-                    "現在値": round(c0, 1) if c0 is not None else None,
-                    "当日比(%)": r0,
-                    "当日寄比(%)": ro,
-                    "合致A": ", ".join(ma) if ua else "-",
-                    "合致B": ", ".join(mb) if ub else "-",
-                    "合致C": ", ".join(mc) if uc else "-",
-                }
-            )
+            row = {
+                "コード": code,
+                "銘柄名": name_map.get(code, ""),
+                "取得": src_tag if has_today else "前日確定",
+                "前日終値": round(c1, 1),
+            }
+            if ua and c3:
+                row["2日前比(%)"] = round((c2 - c3) / c3 * 100, 2)
+            if (ua or ub) and c2:
+                row["1日前比(%)"] = round((c1 - c2) / c2 * 100, 2)
+            if uc:
+                row["現在値"] = round(c0, 1) if c0 is not None else None
+                row["当日比(%)"] = round((c0 - c1) / c1 * 100, 2) if c0 is not None else None
+                row["当日寄比(%)"] = (
+                    round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None
+                )
+            if ua:
+                row["合致A"] = ", ".join(ma)
+            if ub:
+                row["合致B"] = ", ".join(mb)
+            if uc:
+                row["合致C"] = ", ".join(mc)
+            (up_hits if is_up else dn_hits).append(row)
 
     pbar.empty()
     stxt.empty()
     sort_col = "当日比(%)" if uc else ("1日前比(%)" if ub else "2日前比(%)")
     st.session_state["elapsed"] = time.time() - t0_sec
-    st.session_state["hit_count"] = len(hits)
     st.session_state["cand_count"] = len(candidates)
-    if hits:
-        res = pd.DataFrame(hits)
-        res = res.sort_values(
-            by=["方向", sort_col],
-            key=lambda s: s.abs() if s.name == sort_col else s,
-            ascending=[False, False],
-        )
-        st.session_state["res_df"] = res
-    else:
-        st.session_state["res_df"] = pd.DataFrame()
+    st.session_state["up_df"] = (
+        pd.DataFrame(up_hits).sort_values(by=sort_col, ascending=False)
+        if up_hits
+        else pd.DataFrame()
+    )
+    st.session_state["dn_df"] = (
+        pd.DataFrame(dn_hits).sort_values(by=sort_col, ascending=True)
+        if dn_hits
+        else pd.DataFrame()
+    )
 
-if "res_df" in st.session_state:
+if "up_df" in st.session_state:
     el = st.session_state.get("elapsed", 0)
     cc = st.session_state.get("cand_count", 0)
-    hc = st.session_state["hit_count"]
-    st.success(f"完了（{el:.1f}秒 / 候補:{cc}） **{hc}件** ヒット")
-    if not st.session_state["res_df"].empty:
-        st.dataframe(st.session_state["res_df"], use_container_width=True, hide_index=True)
-        csv_data = st.session_state["res_df"].to_csv(index=False).encode("utf-8-sig")
-        st.download_button("📥 CSV", csv_data, "tse_realtime.csv", "text/csv")
+    up_df = st.session_state["up_df"]
+    dn_df = st.session_state["dn_df"]
+    st.success(
+        f"完了（{el:.1f}秒 / 候補:{cc}） "
+        f"**上昇 {len(up_df)}件 / 下落 {len(dn_df)}件**"
+    )
+    st.subheader(f"📈 上昇 (+) — {len(up_df)}件")
+    if not up_df.empty:
+        st.dataframe(up_df, use_container_width=True, hide_index=True)
+        up_csv = up_df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button("📥 上昇CSV", up_csv, "tse_up.csv", "text/csv")
+    else:
+        st.caption("該当なし")
+
+    st.subheader(f"📉 下落 (-) — {len(dn_df)}件")
+    if not dn_df.empty:
+        st.dataframe(dn_df, use_container_width=True, hide_index=True)
+        dn_csv = dn_df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button("📥 下落CSV", dn_csv, "tse_down.csv", "text/csv")
+    else:
+        st.caption("該当なし")
