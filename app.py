@@ -111,12 +111,6 @@ def _step_value(state_key, delta):
     st.session_state[state_key] = _clamp_pct(cur + delta)
 
 
-def _apply_group_value(key):
-    val = _clamp_pct(st.session_state.get(f"{key}_bulk", 5.0))
-    for i in range(4):
-        st.session_state[f"{key}_v{i}"] = val
-
-
 def _step_group_values(key, delta):
     for i in range(4):
         sk = f"{key}_v{i}"
@@ -148,25 +142,6 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                 disabled=not use,
             )
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.number_input(
-                f"{key}_bulk",
-                min_value=0.1,
-                max_value=100.0,
-                value=5.0,
-                step=1.0,
-                format="%g",
-                key=f"{key}_bulk",
-                disabled=not use,
-                label_visibility="collapsed",
-                width=66,
-            )
-            st.button(
-                "一括反映",
-                key=f"{key}_bulk_btn",
-                on_click=_apply_group_value,
-                args=(key,),
-                disabled=not use,
-            )
             st.button(
                 "−1%",
                 key=f"{key}_bulk_dec",
@@ -276,7 +251,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     ga, gb, gc = st.columns(3)
     on23 = [False, True, True, False, False]
     d_all = [5.0, 5.0, 5.0, 5.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", False, on23, d_all)
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on23, d_all)
     cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on23, d_all)
     cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on23, d_all)
 
