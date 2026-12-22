@@ -140,7 +140,7 @@ def _clamp_pct(val):
 
 
 def _set_group_checks(key, state):
-    for i in range(4):
+    for i in range(5):
         st.session_state[f"{key}_c{i}"] = state
 
 
@@ -150,16 +150,17 @@ def _step_value(state_key, delta):
 
 
 def _step_group_values(key, delta):
-    for i in range(3):
+    for i in range(4):
         sk = f"{key}_v{i}"
         st.session_state[sk] = _clamp_pct(st.session_state.get(sk, 5.0) + delta)
 
 
 def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
     rows = [
-        ("①順寄比(±％)", dvals[0]),
-        ("②逆寄比(±％)", dvals[1]),
-        (f"③逆&{prev_lbl}比(±％)", dvals[2]),
+        (f"①{prev_lbl}比(±％)", dvals[0]),
+        ("②順寄比(±％)", dvals[1]),
+        ("③逆寄比(±％)", dvals[2]),
+        (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -211,47 +212,54 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                         "＋", key=f"{key}_inc_{idx}",
                         on_click=_step_value, args=(vkey, 1.0), disabled=not use,
                     )
-        c3 = st.checkbox("④S高/S安", value=defaults[3], key=f"{key}_c3", disabled=not use)
-        chks.append(c3)
+        c4 = st.checkbox("⑤S高/S安", value=defaults[4], key=f"{key}_c4", disabled=not use)
+        chks.append(c4)
         return {"use": use, "chk": chks, "val": vals}
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
-    f1, f2, f3, f4 = cfg["chk"]
-    if not cfg["use"] or not (f1 or f2 or f3 or f4):
+    f1, f2, f3, f4, f5 = cfg["chk"]
+    if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
         return True, []
     if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
         return False, []
-    p1, p2, p3 = cfg["val"]
+    p1, p2, p3, p4 = cfg["val"]
+    r_prev = (cl - prev_c) / prev_c
     r_open = (cl - op) / op
     sgn = "+" if is_up else "-"
     conds, labels = [], []
     if is_up:
         g_txt, r_txt, s_txt = "GU/同", "GD", f"{tag}S高"
         if f1:
-            conds.append((op >= prev_c) and (r_open >= p1 / 100.0))
-            labels.append(f"①{g_txt}寄比({sgn}{p1:g}%)")
+            conds.append(r_prev >= p1 / 100.0)
+            labels.append(f"①{prev_lbl}比({sgn}{p1:g}%)")
         if f2:
-            conds.append((op < prev_c) and (r_open >= p2 / 100.0))
-            labels.append(f"②{r_txt}寄比({sgn}{p2:g}%)")
+            conds.append((op >= prev_c) and (r_open >= p2 / 100.0))
+            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((op < prev_c) and ((cl - prev_c) / prev_c >= p3 / 100.0))
-            labels.append(f"③{r_txt}{prev_lbl}比({sgn}{p3:g}%)")
+            conds.append((op < prev_c) and (r_open >= p3 / 100.0))
+            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
         if f4:
+            conds.append((op < prev_c) and (r_prev >= p4 / 100.0))
+            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+        if f5:
             conds.append(cl >= (prev_c + get_price_limit(prev_c) - 0.01))
-            labels.append(f"④{s_txt}")
+            labels.append(f"⑤{s_txt}")
     else:
         g_txt, r_txt, s_txt = "GD/同", "GU", f"{tag}S安"
         if f1:
-            conds.append((op <= prev_c) and (r_open <= -p1 / 100.0))
-            labels.append(f"①{g_txt}寄比({sgn}{p1:g}%)")
+            conds.append(r_prev <= -p1 / 100.0)
+            labels.append(f"①{prev_lbl}比({sgn}{p1:g}%)")
         if f2:
-            conds.append((op > prev_c) and (r_open <= -p2 / 100.0))
-            labels.append(f"②{r_txt}寄比({sgn}{p2:g}%)")
+            conds.append((op <= prev_c) and (r_open <= -p2 / 100.0))
+            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((op > prev_c) and ((cl - prev_c) / prev_c <= -p3 / 100.0))
-            labels.append(f"③{r_txt}{prev_lbl}比({sgn}{p3:g}%)")
+            conds.append((op > prev_c) and (r_open <= -p3 / 100.0))
+            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
         if f4:
+            conds.append((op > prev_c) and (r_prev <= -p4 / 100.0))
+            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+        if f5:
             conds.append(cl <= (prev_c - get_price_limit(prev_c) + 0.01))
-            labels.append(f"④{s_txt}")
+            labels.append(f"⑤{s_txt}")
     matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
 
@@ -308,13 +316,13 @@ with st.expander("⚙️ 条件・設定", expanded=True):
             st.session_state.pop("rt_cache", None)
             st.toast("日足・株探キャッシュをクリアしました")
     use_jp_rt = "2段階" in rt_mode
-    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜④のOR）")
+    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
-    on12 = [True, True, False, False]
-    d_all = [5.0, 5.0, 5.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on12, d_all)
-    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on12, d_all)
-    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on12, d_all)
+    on_all = [True, True, True, True, True]
+    d_all = [5.0, 5.0, 5.0, 5.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
 
 target_df = pd.DataFrame()
 if not jpx_df.empty:
