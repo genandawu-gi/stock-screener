@@ -47,7 +47,9 @@ st.markdown(
 
 _THREAD_LOCAL = threading.local()
 _RE_NUM = re.compile(r"[\d,]+(?:\.\d+)?")
-_RE_KABUKA = re.compile(r'<span[^>]*class=["\'][^"\']*\bkabuka\b[^"\']*["\'][^>]*>(.*?)</span>', re.S)
+_RE_KABUKA = re.compile(
+    r'<span[^>]*class=["\'][^"\']*\bkabuka\b[^"\']*["\'][^>]*>(.*?)</span>', re.S
+)
 _RE_OPEN = re.compile(r"<th[^>]*>\s*始値\s*</th>\s*<td[^>]*>(.*?)</td>", re.S)
 _RE_TAG = re.compile(r"<[^>]+>")
 
@@ -90,19 +92,16 @@ def get_jpx_tickers():
             continue
     st.error("有効なJPX一覧がありません。")
     return pd.DataFrame()
-
-
 def get_price_limit(p):
     table = [
         (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
         (1500, 300), (2000, 400), (3000, 500), (5000, 700), (7000, 1000),
-        (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000),
-        (50000, 7000), (70000, 10000), (100000, 15000), (150000, 30000),
-        (200000, 40000), (300000, 50000), (500000, 70000), (700000, 100000),
-        (1000000, 150000), (1500000, 300000), (2000000, 400000),
-        (3000000, 500000), (5000000, 700000), (7000000, 1000000),
-        (10000000, 1500000), (15000000, 3000000), (20000000, 4000000),
-        (30000000, 5000000), (50000000, 7000000),
+        (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000), (50000, 7000),
+        (70000, 10000), (100000, 15000), (150000, 30000), (200000, 40000),
+        (300000, 50000), (500000, 70000), (700000, 100000), (1000000, 150000),
+        (1500000, 300000), (2000000, 400000), (3000000, 500000), (5000000, 700000),
+        (7000000, 1000000), (10000000, 1500000), (15000000, 3000000),
+        (20000000, 4000000), (30000000, 5000000), (50000000, 7000000),
     ]
     return next((lim for price, lim in table if p < price), 10000000)
 
@@ -134,6 +133,8 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
+
+
 def _clamp_pct(val):
     return round(min(99.0, max(0.1, float(val))), 2)
 
@@ -164,32 +165,20 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         with st.container(horizontal=True, vertical_alignment="center"):
             use = st.checkbox(title, value=use_default, key=f"use_{key}")
             st.button(
-                "全ON",
-                key=f"{key}_all_on",
-                on_click=_set_group_checks,
-                args=(key, True),
-                disabled=not use,
+                "全ON", key=f"{key}_all_on",
+                on_click=_set_group_checks, args=(key, True), disabled=not use,
             )
             st.button(
-                "全OFF",
-                key=f"{key}_all_off",
-                on_click=_set_group_checks,
-                args=(key, False),
-                disabled=not use,
+                "全OFF", key=f"{key}_all_off",
+                on_click=_set_group_checks, args=(key, False), disabled=not use,
             )
             st.button(
-                "−1%",
-                key=f"{key}_bulk_dec",
-                on_click=_step_group_values,
-                args=(key, -1.0),
-                disabled=not use,
+                "−1%", key=f"{key}_bulk_dec",
+                on_click=_step_group_values, args=(key, -1.0), disabled=not use,
             )
             st.button(
-                "＋1%",
-                key=f"{key}_bulk_inc",
-                on_click=_step_group_values,
-                args=(key, 1.0),
-                disabled=not use,
+                "＋1%", key=f"{key}_bulk_inc",
+                on_click=_step_group_values, args=(key, 1.0), disabled=not use,
             )
         chks, vals = [], []
         for idx, (lbl, dval) in enumerate(rows):
@@ -199,7 +188,9 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                 vertical_alignment="center",
                 horizontal_alignment="distribute",
             ):
-                c = st.checkbox(lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use)
+                c = st.checkbox(
+                    lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use
+                )
                 chks.append(c)
                 with st.container(
                     horizontal=True,
@@ -207,37 +198,22 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
                     key=f"step_{key}_{idx}",
                 ):
                     st.button(
-                        "−",
-                        key=f"{key}_dec_{idx}",
-                        on_click=_step_value,
-                        args=(vkey, -1.0),
-                        disabled=not use,
+                        "−", key=f"{key}_dec_{idx}",
+                        on_click=_step_value, args=(vkey, -1.0), disabled=not use,
                     )
                     v = st.number_input(
-                        vkey,
-                        min_value=0.1,
-                        max_value=99.0,
-                        value=dval,
-                        step=1.0,
-                        format="%g",
-                        key=vkey,
-                        disabled=not use,
-                        label_visibility="collapsed",
-                        width=38,
+                        vkey, min_value=0.1, max_value=99.0, value=dval,
+                        step=1.0, format="%g", key=vkey, disabled=not use,
+                        label_visibility="collapsed", width=38,
                     )
                     vals.append(v)
                     st.button(
-                        "＋",
-                        key=f"{key}_inc_{idx}",
-                        on_click=_step_value,
-                        args=(vkey, 1.0),
-                        disabled=not use,
+                        "＋", key=f"{key}_inc_{idx}",
+                        on_click=_step_value, args=(vkey, 1.0), disabled=not use,
                     )
         c3 = st.checkbox("④S高/S安", value=defaults[3], key=f"{key}_c3", disabled=not use)
         chks.append(c3)
-    return {"use": use, "chk": chks, "val": vals}
-
-
+        return {"use": use, "chk": chks, "val": vals}
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4):
@@ -284,12 +260,8 @@ def _download_daily_chunk(bcodes):
     tks = [f"{c}.T" for c in bcodes]
     try:
         d_day = yf.download(
-            tks,
-            period="7d",
-            interval="1d",
-            group_by="ticker",
-            progress=False,
-            threads=False,
+            tks, period="7d", interval="1d", group_by="ticker",
+            progress=False, threads=False,
         )
     except Exception:
         return {}
@@ -314,8 +286,9 @@ def _download_daily_chunk(bcodes):
         except Exception:
             continue
     return out
-jpx_df = get_jpx_tickers()
 
+
+jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
     markets = [
@@ -349,7 +322,6 @@ if not jpx_df.empty:
     kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
     target_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
 st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）")
-
 if st.button("🚀 スクリーニング開始", type="primary", use_container_width=True):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
@@ -403,7 +375,6 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     need_len = 4 if ua else (3 if ub else 2)
     candidates = []
-
     for code in target_df["コード"]:
         item = all_daily.get(code)
         if item is None:
@@ -424,7 +395,9 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         o2, c2 = (float(op_a[i2]), float(cl_a[i2])) if (ua or ub) else (None, None)
         o1 = float(op_a[i1]) if ub else None
         o0, c0 = (
-            (float(op_a[i0]), float(cl_a[i0])) if (uc and i0 is not None) else (None, None)
+            (float(op_a[i0]), float(cl_a[i0]))
+            if (uc and i0 is not None)
+            else (None, None)
         )
         dir_hits = {}
         for is_up in (True, False):
@@ -448,16 +421,11 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
             continue
         candidates.append(
             {
-                "code": code,
-                "c3": c3,
-                "c2": c2,
-                "c1": c1,
-                "o0": o0,
-                "c0": c0,
-                "has_today": has_today,
-                "dir_hits": dir_hits,
+                "code": code, "c3": c3, "c2": c2, "c1": c1,
+                "o0": o0, "c0": c0, "has_today": has_today, "dir_hits": dir_hits,
             }
         )
+
     rt_map = {}
     rt_ok, rt_ng, rt_cached = 0, 0, 0
     if run_jp_rt and candidates:
