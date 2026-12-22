@@ -145,14 +145,16 @@ def _set_group_checks(key, state):
 
 
 def _step_value(state_key, delta):
-    cur = st.session_state.get(state_key, 5.0)
+    default_v = 10.0 if state_key.endswith("_v0") else 5.0
+    cur = st.session_state.get(state_key, default_v)
     st.session_state[state_key] = _clamp_pct(cur + delta)
 
 
 def _step_group_values(key, delta):
     for i in range(4):
         sk = f"{key}_v{i}"
-        st.session_state[sk] = _clamp_pct(st.session_state.get(sk, 5.0) + delta)
+        default_v = 10.0 if i == 0 else 5.0
+        st.session_state[sk] = _clamp_pct(st.session_state.get(sk, default_v) + delta)
 
 
 def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
@@ -319,7 +321,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
     on_all = [True, True, True, True, True]
-    d_all = [5.0, 5.0, 5.0, 5.0]
+    d_all = [10.0, 5.0, 5.0, 5.0]
     cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all)
     cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all)
     cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
