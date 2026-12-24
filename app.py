@@ -1,119 +1,3 @@
-import datetime
-import glob
-import re
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
-
-import pandas as pd
-import requests
-import streamlit as st
-import yfinance as yf
-
-st.set_page_config(page_title="東証リアルタイムスクリーナー", layout="wide")
-st.title("⚡ 東証リアルタイム・スクリーナー")
-st.markdown(
-    """
-    <style>
-    div[data-testid='stNumberInput']{max-width:78px;}
-    div[data-testid='stNumberInput'] button{display:none;}
-    .st-key-grp_a div[data-testid='stNumberInput'],
-    .st-key-grp_b div[data-testid='stNumberInput'],
-    .st-key-grp_c div[data-testid='stNumberInput']{max-width:38px;width:38px;}
-    .st-key-grp_a div[data-testid='stNumberInput'] > div,
-    .st-key-grp_b div[data-testid='stNumberInput'] > div,
-    .st-key-grp_c div[data-testid='stNumberInput'] > div{
-        border-radius:0;border-left:none;border-right:none;height:28px;min-height:28px;
-    }
-    .st-key-grp_a div[data-testid='stNumberInput'] input,
-    .st-key-grp_b div[data-testid='stNumberInput'] input,
-    .st-key-grp_c div[data-testid='stNumberInput'] input{
-        padding:0 2px;text-align:center;font-size:13px;height:26px;
-    }
-    div[class*='st-key-step_']{gap:0 !important;}
-    div[class*='st-key-step_'] button{
-        min-height:28px;height:28px;width:24px;min-width:24px;padding:0;font-size:13px;line-height:1;
-    }
-    div[class*='_dec_'] button{border-radius:6px 0 0 6px;}
-    div[class*='_inc_'] button{border-radius:0 6px 6px 0;}
-    div[class*='_bulk_'] button{min-height:26px;height:26px;padding:0 8px;font-size:12px;}
-    .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
-    .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
-    .st-key-grp_c{background:rgba(245,158,11,0.08);border:1.5px solid #f59e0b !important;border-radius:10px;}
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-_THREAD_LOCAL = threading.local()
-_RE_NUM = re.compile(r"[\d,]+(?:\.\d+)?")
-_RE_KABUKA = re.compile(
-    r'<span[^>]*class=["\'][^"\']*\bkabuka\b[^"\']*["\'][^>]*>(.*?)</span>', re.S
-)
-_RE_OPEN = re.compile(r"<th[^>]*>\s*始値\s*</th>\s*<td[^>]*>(.*?)</td>", re.S)
-_RE_TAG = re.compile(r"<[^>]+>")
-
-
-def _get_session():
-    sess = getattr(_THREAD_LOCAL, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        sess.headers.update(
-            {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
-                "Accept-Language": "ja,en-US;q=0.9",
-            }
-        )
-        _THREAD_LOCAL.session = sess
-    return sess
-
-
-@st.cache_data
-def get_jpx_tickers():
-    files = sorted(glob.glob("*.xls*") + glob.glob("*.csv"))
-    if not files:
-        st.warning("Excel/CSVがありません。")
-        return pd.DataFrame()
-    cols = ["コード", "銘柄名", "市場・商品区分"]
-    for f in files:
-        try:
-            eng = "openpyxl" if f.endswith(".xlsx") else "xlrd"
-            df = pd.read_csv(f) if f.endswith(".csv") else pd.read_excel(f, engine=eng)
-            df.columns = df.columns.astype(str).str.strip()
-            if all(c in df.columns for c in cols):
-                s = df["コード"].astype(str).str.strip()
-                df["コード"] = s.str.replace(r"\.0$", "", regex=True)
-                m = "市場・商品区分"
-                df = df[df[m].str.contains("プライム|スタンダード|グロース", na=False)]
-                ng = "ETF|ETN|REIT|インフラ|出資証券|TOKYO PRO"
-                df = df[~df[m].str.contains(ng, na=False)]
-                return df[cols].dropna(subset=["コード"]).drop_duplicates(subset=["コード"])
-        except Exception:
-            continue
-    st.error("有効なJPX一覧がありません。")
-    return pd.DataFrame()
-
-
-def get_price_limit(p):
-    table = [
-        (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
-        (1500, 300), (2000, 400), (3000, 500), (5000, 700), (7000, 1000),
-        (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000), (50000, 7000),
-        (70000, 10000), (100000, 15000), (150000, 30000), (200000, 40000),
-        (300000, 50000), (500000, 70000), (700000, 100000), (1000000, 150000),
-        (1500000, 300000), (2000000, 400000), (3000000, 500000), (5000000, 700000),
-        (7000000, 1000000), (10000000, 1500000), (15000000, 3000000),
-        (20000000, 4000000), (30000000, 5000000), (50000000, 7000000),
-    ]
-    return next((lim for price, lim in table if p < price), 10000000)
-
-
-def _num_html(fragment):
-    plain = _RE_TAG.sub(" ", fragment or "")
-    m = _RE_NUM.search(plain)
-    return float(m.group(0).replace(",", "")) if m else None
-
-
 def fetch_jp_realtime(code):
     try:
         time.sleep(0.15)
@@ -124,34 +8,27 @@ def fetch_jp_realtime(code):
             timeout=5,
         )
         if res.status_code != 200:
+            st.session_state["last_rt_err"] = f"HTTP {res.status_code}"
             return None
         html = res.text
 
-        mc = _RE_KABUKA.search(html)
+        # 1. 現在値（kabukaクラスを持つspan、またはstockinfo_i1内の価格）
+        mc = re.search(r'class=["\'][^"\']*kabuka[^"\']*["\'][^>]*>([\d,\.]+)', html)
         if not mc:
-            mc = re.search(
-                r'<span[^>]*class=["\'][^"\']*kabuka[^"\']*["\'][^>]*>(.*?)</span>',
-                html,
-                re.S,
-            )
-        if not mc:
-            mc = re.search(
-                r'id=["\']stockinfo_i1["\'].*?<span[^>]*>([\d,\.]+)円</span>',
-                html,
-                re.S,
-            )
+            mc = re.search(r'id=["\']stockinfo_i1["\'].*?<span[^>]*>([\d,\.]+)円', html, re.S)
 
-        mo = _RE_OPEN.search(html)
-        if not mo:
-            mo = re.search(r"始値</th>\s*<td[^>]*>(.*?)</td>", html, re.S)
+        # 2. 始値（<th ...>始値</th> の直後の <td ...>数値</td>）
+        mo = re.search(r'<th[^>]*>始値</th>\s*<td[^>]*>([\d,\.]+)', html)
 
-        c_val = _num_html(mc.group(1)) if mc else None
-        o_val = _num_html(mo.group(1)) if mo else None
+        c_val = float(mc.group(1).replace(",", "")) if mc else None
+        o_val = float(mo.group(1).replace(",", "")) if mo else None
 
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "株探即時"}
-    except Exception:
-        pass
+        else:
+            st.session_state["last_rt_err"] = f"パース失敗(c={c_val}, o={o_val})"
+    except Exception as e:
+        st.session_state["last_rt_err"] = str(e)
     return None
 def _clamp_pct(val):
     return round(min(99.0, max(0.1, float(val))), 2)
@@ -589,6 +466,8 @@ if "up_df" in st.session_state:
     cc = st.session_state.get("cand_count", 0)
     ran_rt, ok_n, ng_n, ch_n = st.session_state.get("rt_stats", (False, 0, 0, 0))
     rt_txt = f" / 株探 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
+    if ran_rt and ng_n > 0 and "last_rt_err" in st.session_state:
+        rt_txt += f" [{st.session_state['last_rt_err']}]"
     up_df = st.session_state["up_df"]
     dn_df = st.session_state["dn_df"]
     st.success(
