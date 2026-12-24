@@ -117,7 +117,7 @@ def _num_html(fragment):
 def fetch_jp_realtime(code):
     try:
         time.sleep(0.15)
-        url = "https://kabutan.jp" + "/stock/"
+        url = "https://" + "kabutan.jp/stock/"
         res = _get_session().get(
             url,
             params={"code": code},
