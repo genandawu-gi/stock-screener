@@ -267,11 +267,11 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     return bool(matched), matched
 
 
-def _download_daily_chunk(bcodes):
+def _download_chunk(bcodes, period_str="5d"):
     tks = [f"{c}.T" for c in bcodes]
     try:
         d_day = yf.download(
-            tks, period="5d", interval="1d", group_by="ticker",
+            tks, period=period_str, interval="1d", group_by="ticker",
             progress=False, threads=False,
         )
     except Exception:
@@ -287,16 +287,80 @@ def _download_daily_chunk(bcodes):
             if multi_day and ts not in top_cols:
                 continue
             df = (d_day[ts] if multi_day else d_day)[["Open", "Close"]].dropna(subset=["Close"])
-            if len(df) < 2:
+            if df.empty:
                 continue
             out[code] = (
-                df.index[-1].strftime("%Y-%m-%d"),
+                df.index.strftime("%Y-%m-%d").tolist(),
                 df["Open"].to_numpy(dtype=float),
                 df["Close"].to_numpy(dtype=float),
             )
         except Exception:
             continue
     return out
+
+
+# 確定足（3日前〜前日）を1日単位でディスクに永続キャッシュ（再起動しても消えない）
+@st.cache_data(persist="disk", show_spinner=False)
+def get_fixed_history(day_str, market_kw, codes_tuple):
+    codes = list(codes_tuple)
+    bsz = 1000
+    chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
+    pbar, stxt = st.progress(0), st.empty()
+    raw = {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "5d"), chunks), start=1):
+            raw.update(part)
+            stxt.text(f"📦 初回のみ過去確定足(3日前〜前日)を取得中... ({idx}/{len(chunks)})")
+            pbar.progress(idx / len(chunks))
+    pbar.empty()
+    stxt.empty()
+
+    # 当日分が混ざっていれば切り落とし、純粋な「確定足（最大3日分）」だけを抽出して保存
+    fixed = {}
+    for code, (dates, ops, cls) in raw.items():
+        if dates[-1] >= day_str:
+            dates, ops, cls = dates[:-1], ops[:-1], cls[:-1]
+        if len(cls) >= 3:
+            # [3日前終値, 2日前始値, 2日前終値, 1日前始値, 1日前終値]
+            fixed[code] = (
+                float(cls[-3]),
+                float(ops[-2]),
+                float(cls[-2]),
+                float(ops[-1]),
+                float(cls[-1]),
+            )
+        elif len(cls) == 2:
+            fixed[code] = (
+                None,
+                float(ops[-2]),
+                float(cls[-2]),
+                float(ops[-1]),
+                float(cls[-1]),
+            )
+    return fixed
+
+
+# 当日足(1d)だけを短時間キャッシュ（10分）で取得（一括モードや当日のみ検索用）
+@st.cache_data(ttl=600, show_spinner=False)
+def get_today_quotes(day_str, market_kw, codes_tuple):
+    codes = list(codes_tuple)
+    bsz = 1000
+    chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
+    pbar, stxt = st.progress(0), st.empty()
+    raw = {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "1d"), chunks), start=1):
+            raw.update(part)
+            stxt.text(f"⚡ 当日足(1日分のみ)を取得中... ({idx}/{len(chunks)})")
+            pbar.progress(idx / len(chunks))
+    pbar.empty()
+    stxt.empty()
+
+    today_map = {}
+    for code, (dates, ops, cls) in raw.items():
+        if dates[-1] >= day_str:
+            today_map[code] = (float(ops[-1]), float(cls[-1]))
+    return today_map
 jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
@@ -313,9 +377,10 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     with c4_ui:
         st.write("")
         if st.button("🔄 再取得"):
-            st.session_state.pop("daily_cache_map", None)
+            get_fixed_history.clear()
+            get_today_quotes.clear()
             st.session_state.pop("rt_cache", None)
-            st.toast("日足・株探キャッシュをクリアしました")
+            st.toast("確定足・当日足・株探キャッシュをクリアしました")
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
@@ -326,6 +391,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
 
 target_df = pd.DataFrame()
+kw = ""
 if not jpx_df.empty:
     m_keys = ["プライム", "スタンダード", "グロース"]
     kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
@@ -351,71 +417,36 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
 
     only_c = uc and (not ua) and (not ub)
-    run_jp_rt = uc and use_jp_rt and (not only_c)
+    # 2段階モードかつAまたはBが有効なら、yfinanceの当日足を一切呼ばず確定足→株探へ直行！
+    direct_to_kabutan = uc and use_jp_rt and (not only_c)
     if only_c and use_jp_rt:
-        st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし日足で高速スキャンします。")
+        st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし当日足(1d)で高速スキャンします。")
 
-    cache_store = st.session_state.setdefault("daily_cache_map", {})
-    if cache_store.get("day") != today_str:
-        cache_store.clear()
-        cache_store["day"] = today_str
-        cache_store["data"] = {}
-        cache_store["ts"] = {}
+    target_codes = tuple(target_df["コード"].tolist())
+    # 1. 確定足（3日前〜前日）はディスクキャッシュから瞬時にロード（1日1回だけDL）
+    fixed_map = get_fixed_history(today_str, kw, target_codes)
 
-    now_ts = time.time()
-    cached_data = cache_store["data"]
-    cached_ts = cache_store["ts"]
-    target_codes = target_df["コード"].tolist()
-
-    missing_codes = [
-        c for c in target_codes
-        if c not in cached_data or (now_ts - cached_ts.get(c, 0)) >= 900
-    ]
-
-    if missing_codes:
-        bsz = 1000
-        chunks = [missing_codes[i : i + bsz] for i in range(0, len(missing_codes), bsz)]
-        pbar, stxt = st.progress(0), st.empty()
-        fetched_ts = time.time()
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            for idx, part in enumerate(ex.map(_download_daily_chunk, chunks), start=1):
-                cached_data.update(part)
-                for k in part:
-                    cached_ts[k] = fetched_ts
-                stxt.text(f"① 日足を並列取得中... ({idx}/{len(chunks)} バッチ / {len(missing_codes):,}銘柄)")
-                pbar.progress(idx / len(chunks))
-        pbar.empty()
-        stxt.empty()
-
-    all_daily = cached_data
+    # 2. 当日(C)が必要で、かつ株探直行ではない場合のみ「1日分(period='1d')」を取得
+    today_map = {}
+    if uc and (not direct_to_kabutan):
+        today_map = get_today_quotes(today_str, kw, target_codes)
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
-    need_len = 4 if ua else (3 if ub else 2)
     candidates = []
     for code in target_codes:
-        item = all_daily.get(code)
-        if item is None:
+        hist = fixed_map.get(code)
+        if hist is None:
             continue
-        last_dt, op_a, cl_a = item
-        n_rows = len(cl_a)
-        if n_rows < need_len:
+        c3, o2, c2, o1, c1 = hist
+        if ua and c3 is None:
             continue
-        has_today = last_dt >= today_str
-        i0, i1, i2, i3 = (-1, -2, -3, -4) if has_today else (None, -1, -2, -3)
-        req_idx = abs(i3) if ua else (abs(i2) if ub else abs(i1))
-        if n_rows < req_idx:
-            continue
-        c1 = float(cl_a[i1])
         if c1 <= min_price or c1 <= 0:
             continue
-        c3 = float(cl_a[i3]) if ua else None
-        o2, c2 = (float(op_a[i2]), float(cl_a[i2])) if (ua or ub) else (None, None)
-        o1 = float(op_a[i1]) if ub else None
-        o0, c0 = (
-            (float(op_a[i0]), float(cl_a[i0]))
-            if (uc and i0 is not None)
-            else (None, None)
-        )
+
+        td = today_map.get(code)
+        has_today = td is not None
+        o0, c0 = td if has_today else (None, None)
+
         dir_hits = {}
         for is_up in (True, False):
             ok_a, ma = (
@@ -444,7 +475,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         )
     rt_map = {}
     rt_ok, rt_ng, rt_cached = 0, 0, 0
-    if run_jp_rt and candidates:
+    if direct_to_kabutan and candidates:
         rt_store = st.session_state.setdefault("rt_cache", {})
         now_ts = time.time()
         to_fetch = []
@@ -458,7 +489,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 to_fetch.append(cd)
         if to_fetch:
             stxt = st.empty()
-            stxt.text(f"② 株探取得中... ({len(to_fetch)}件 / キャッシュ:{rt_cached}件)")
+            stxt.text(f"② 候補 {len(to_fetch)}件のみ株探即時取得中... (キャッシュ:{rt_cached}件)")
             with ThreadPoolExecutor(max_workers=4) as ex:
                 for cd, rt in zip(to_fetch, ex.map(fetch_jp_realtime, to_fetch)):
                     if rt:
@@ -515,7 +546,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     sort_col = "当日比(%)" if uc else ("1日前比(%)" if ub else "2日前比(%)")
     st.session_state["elapsed"] = time.time() - t0_sec
     st.session_state["cand_count"] = len(candidates)
-    st.session_state["rt_stats"] = (run_jp_rt, rt_ok, rt_ng, rt_cached)
+    st.session_state["rt_stats"] = (direct_to_kabutan, rt_ok, rt_ng, rt_cached)
     st.session_state["up_df"] = (
         pd.DataFrame(up_hits).sort_values(by=sort_col, ascending=False)
         if up_hits
