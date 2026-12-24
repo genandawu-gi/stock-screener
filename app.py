@@ -297,9 +297,6 @@ def _download_chunk(bcodes, period_str="5d"):
         except Exception:
             continue
     return out
-
-
-# 確定足（3日前〜前日）を1日単位でディスクに永続キャッシュ（再起動しても消えない）
 @st.cache_data(persist="disk", show_spinner=False)
 def get_fixed_history(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
@@ -315,13 +312,11 @@ def get_fixed_history(day_str, market_kw, codes_tuple):
     pbar.empty()
     stxt.empty()
 
-    # 当日分が混ざっていれば切り落とし、純粋な「確定足（最大3日分）」だけを抽出して保存
     fixed = {}
     for code, (dates, ops, cls) in raw.items():
         if dates[-1] >= day_str:
             dates, ops, cls = dates[:-1], ops[:-1], cls[:-1]
         if len(cls) >= 3:
-            # [3日前終値, 2日前始値, 2日前終値, 1日前始値, 1日前終値]
             fixed[code] = (
                 float(cls[-3]),
                 float(ops[-2]),
@@ -340,7 +335,6 @@ def get_fixed_history(day_str, market_kw, codes_tuple):
     return fixed
 
 
-# 当日足(1d)だけを短時間キャッシュ（10分）で取得（一括モードや当日のみ検索用）
 @st.cache_data(ttl=600, show_spinner=False)
 def get_today_quotes(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
@@ -361,6 +355,8 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
         if dates[-1] >= day_str:
             today_map[code] = (float(ops[-1]), float(cls[-1]))
     return today_map
+
+
 jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
@@ -417,16 +413,13 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
 
     only_c = uc and (not ua) and (not ub)
-    # 2段階モードかつAまたはBが有効なら、yfinanceの当日足を一切呼ばず確定足→株探へ直行！
     direct_to_kabutan = uc and use_jp_rt and (not only_c)
     if only_c and use_jp_rt:
         st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし当日足(1d)で高速スキャンします。")
 
     target_codes = tuple(target_df["コード"].tolist())
-    # 1. 確定足（3日前〜前日）はディスクキャッシュから瞬時にロード（1日1回だけDL）
     fixed_map = get_fixed_history(today_str, kw, target_codes)
 
-    # 2. 当日(C)が必要で、かつ株探直行ではない場合のみ「1日分(period='1d')」を取得
     today_map = {}
     if uc and (not direct_to_kabutan):
         today_map = get_today_quotes(today_str, kw, target_codes)
@@ -499,6 +492,17 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                     else:
                         rt_ng += 1
             stxt.empty()
+
+    # 株探で取得失敗した銘柄があればyfinanceの当日足で補完（引け後・メンテ対策）
+    failed_codes = tuple(
+        it["code"] for it in candidates if direct_to_kabutan and it["code"] not in rt_map
+    )
+    if uc and failed_codes:
+        fallback_map = get_today_quotes(today_str, kw, failed_codes)
+        for it in candidates:
+            if it["code"] in fallback_map:
+                it["o0"], it["c0"] = fallback_map[it["code"]]
+                it["has_today"] = True
 
     up_hits, dn_hits = [], []
     for it in candidates:
