@@ -117,8 +117,9 @@ def _num_html(fragment):
 def fetch_jp_realtime(code):
     try:
         time.sleep(0.15)
+        url = "https://kabutan.jp" + "/stock/"
         res = _get_session().get(
-            "https://kabutan.jp",
+            url,
             params={"code": code},
             timeout=5,
         )
@@ -129,7 +130,13 @@ def fetch_jp_realtime(code):
         mc = _RE_KABUKA.search(html)
         if not mc:
             mc = re.search(
-                r'<div[^>]*id=["\']stockinfo_i1["\'][^>]*>.*?<span[^>]*>([\d,\.]+)円</span>',
+                r'<span[^>]*class=["\'][^"\']*kabuka[^"\']*["\'][^>]*>(.*?)</span>',
+                html,
+                re.S,
+            )
+        if not mc:
+            mc = re.search(
+                r'id=["\']stockinfo_i1["\'].*?<span[^>]*>([\d,\.]+)円</span>',
                 html,
                 re.S,
             )
