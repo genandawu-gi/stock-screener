@@ -19,7 +19,7 @@ st.markdown(
     div[data-testid='stNumberInput'] button{display:none;}
     .st-key-grp_a div[data-testid='stNumberInput'],
     .st-key-grp_b div[data-testid='stNumberInput'],
-    .st-key-grp_c div[data-testid='stNumberInput']{max-width:38px;width:38px;}
+    .st-key-grp_c div[data-testid='stNumberInput']{max-width:34px;width:34px;}
     .st-key-grp_a div[data-testid='stNumberInput'] > div,
     .st-key-grp_b div[data-testid='stNumberInput'] > div,
     .st-key-grp_c div[data-testid='stNumberInput'] > div{
@@ -28,11 +28,11 @@ st.markdown(
     .st-key-grp_a div[data-testid='stNumberInput'] input,
     .st-key-grp_b div[data-testid='stNumberInput'] input,
     .st-key-grp_c div[data-testid='stNumberInput'] input{
-        padding:0 2px;text-align:center;font-size:13px;height:26px;
+        padding:0 1px;text-align:center;font-size:12px;height:26px;
     }
     div[class*='st-key-step_']{gap:0 !important;}
     div[class*='st-key-step_'] button{
-        min-height:28px;height:28px;width:24px;min-width:24px;padding:0;font-size:13px;line-height:1;
+        min-height:28px;height:28px;width:22px;min-width:22px;padding:0;font-size:12px;line-height:1;
     }
     div[class*='_dec_'] button{border-radius:6px 0 0 6px;}
     div[class*='_inc_'] button{border-radius:0 6px 6px 0;}
@@ -150,7 +150,7 @@ def _set_group_checks(key, state):
 
 
 def _step_value(state_key, delta):
-    default_v = 10.0 if (state_key.endswith("_v0") or state_key.endswith("_v2")) else 5.0
+    default_v = 10.0 if (state_key.endswith("_v0") or state_key.endswith("_v2") or state_key.endswith("_g2")) else 5.0
     cur = st.session_state.get(state_key, default_v)
     st.session_state[state_key] = _clamp_pct(cur + delta)
 
@@ -162,11 +162,11 @@ def _step_group_values(key, delta):
         st.session_state[sk] = _clamp_pct(st.session_state.get(sk, default_v) + delta)
 
 
-def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_gap_pct):
+def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
     rows = [
         (f"①{prev_lbl}比(±％)", dvals[0]),
         ("②順寄比(±％)", dvals[1]),
-        (f"③逆{rev_gap_pct:g}%寄比(±％)", dvals[2]),
+        ("③逆%→寄比%", dvals[2]),
         (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
@@ -189,6 +189,7 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_ga
                 on_click=_step_group_values, args=(key, 1.0), disabled=not use,
             )
         chks, vals = [], []
+        g2_val = 10.0
         for idx, (lbl, dval) in enumerate(rows):
             vkey = f"{key}_v{idx}"
             with st.container(
@@ -205,6 +206,23 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_ga
                     vertical_alignment="center",
                     key=f"step_{key}_{idx}",
                 ):
+                    if idx == 2:
+                        gkey = f"{key}_g2"
+                        st.button(
+                            "−", key=f"{key}_gdec_2",
+                            on_click=_step_value, args=(gkey, -1.0), disabled=not use,
+                        )
+                        g2_val = st.number_input(
+                            gkey, min_value=0.1, max_value=99.0, value=10.0,
+                            step=1.0, format="%g", key=gkey, disabled=not use,
+                            label_visibility="collapsed", width=34,
+                        )
+                        st.button(
+                            "＋", key=f"{key}_ginc_2",
+                            on_click=_step_value, args=(gkey, 1.0), disabled=not use,
+                        )
+                        st.markdown("<span style='margin:0 3px;font-size:12px;'>→</span>", unsafe_allow_html=True)
+
                     st.button(
                         "−", key=f"{key}_dec_{idx}",
                         on_click=_step_value, args=(vkey, -1.0), disabled=not use,
@@ -212,7 +230,7 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_ga
                     v = st.number_input(
                         vkey, min_value=0.1, max_value=99.0, value=dval,
                         step=1.0, format="%g", key=vkey, disabled=not use,
-                        label_visibility="collapsed", width=38,
+                        label_visibility="collapsed", width=34,
                     )
                     vals.append(v)
                     st.button(
@@ -221,20 +239,21 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_ga
                     )
         c4 = st.checkbox("⑤S高/S安", value=defaults[4], key=f"{key}_c4", disabled=not use)
         chks.append(c4)
-        return {"use": use, "chk": chks, "val": vals}
+        return {"use": use, "chk": chks, "val": vals, "g2": g2_val}
 
 
-def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl, rev_gap_pct):
+def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
         return True, []
     if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
         return False, []
     p1, p2, p3, p4 = cfg["val"]
+    g2 = cfg["g2"]
     r_prev = (cl - prev_c) / prev_c
     r_open = (cl - op) / op
     r_gap = (op - prev_c) / prev_c
-    gap_th = rev_gap_pct / 100.0
+    gap_th = g2 / 100.0
     sgn = "+" if is_up else "-"
     conds, labels = [], []
     if is_up:
@@ -247,7 +266,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl, rev_gap_pct):
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
             conds.append((r_gap <= -gap_th) and (r_open >= p3 / 100.0))
-            labels.append(f"③{r_txt}{rev_gap_pct:g}%寄比({sgn}{p3:g}%)")
+            labels.append(f"③{r_txt}{g2:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op < prev_c) and (r_prev >= p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -264,7 +283,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl, rev_gap_pct):
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
             conds.append((r_gap >= gap_th) and (r_open <= -p3 / 100.0))
-            labels.append(f"③{r_txt}{rev_gap_pct:g}%寄比({sgn}{p3:g}%)")
+            labels.append(f"③{r_txt}{g2:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op > prev_c) and (r_prev <= -p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -367,7 +386,7 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
 
 jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
-    c1_ui, c2_ui, c3_ui, c4_ui, c5_ui = st.columns([1.4, 1.1, 0.75, 0.85, 0.6])
+    c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
     markets = [
         "東証全株式（プライム・スタンダード・グロース）",
         "プライムのみ",
@@ -378,10 +397,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     modes = ["🔴 2段階（Yahoo即時）", "⚡ 一括（日足キャッシュ）"]
     rt_mode = c2_ui.selectbox("取得方式", modes)
     min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
-    rev_gap_pct = c4_ui.number_input(
-        "③逆ギャップ(％)", min_value=0.1, max_value=99.0, value=10.0, step=1.0, format="%g"
-    )
-    with c5_ui:
+    with c4_ui:
         st.write("")
         if st.button("🔄 再取得"):
             get_fixed_history.clear()
@@ -393,9 +409,9 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     ga, gb, gc = st.columns(3)
     on_all = [True, True, True, True, True]
     d_all = [10.0, 5.0, 10.0, 5.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all, rev_gap_pct)
-    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all, rev_gap_pct)
-    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all, rev_gap_pct)
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
 
 target_df = pd.DataFrame()
 kw = ""
@@ -454,19 +470,19 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         dir_hits = {}
         for is_up in (True, False):
             ok_a, ma = (
-                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前", rev_gap_pct)
+                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前")
                 if ua
                 else (True, [])
             )
             ok_b, mb = (
-                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前", rev_gap_pct)
+                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前")
                 if ub
                 else (True, [])
             )
             if not (ok_a and ok_b):
                 continue
             if only_c:
-                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日", rev_gap_pct)[0]:
+                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
                     continue
             dir_hits[is_up] = (ma, mb)
         if not dir_hits:
@@ -531,7 +547,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         c3, c2, c1 = it["c3"], it["c2"], it["c1"]
         for is_up, (ma, mb) in it["dir_hits"].items():
             ok_c, mc = (
-                eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日", rev_gap_pct)
+                eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")
                 if uc
                 else (True, [])
             )
