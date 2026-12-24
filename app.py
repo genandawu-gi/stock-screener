@@ -120,15 +120,13 @@ def fetch_jp_realtime(code):
             re.S,
         )
         if not mc:
-            mc = re.search(r'"price":"([\d,\.]+)"', html)
+            mc = re.search(r'"price"\s*:\s*"?([\d,\.]+)"?', html)
 
-        mo = re.search(
-            r"始値</dt>\s*<dd[^>]*>.*?<span[^>]*>([\d,\.]+)</span>",
-            html,
-            re.S,
-        )
+        mo = re.search(r'"openPrice"\s*:\s*"?([\d,\.]+)"?', html)
         if not mo:
-            mo = re.search(r'"openPrice":"([\d,\.]+)"', html)
+            mo = re.search(r'"open"\s*:\s*"?([\d,\.]+)"?', html)
+        if not mo:
+            mo = re.search(r"始値.*?</(?:dt|th|span|div)>.*?([\d,\.]+)", html, re.S)
 
         c_val = float(mc.group(1).replace(",", "")) if mc else None
         o_val = float(mo.group(1).replace(",", "")) if mo else None
