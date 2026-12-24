@@ -106,33 +106,35 @@ def get_price_limit(p):
 def fetch_jp_realtime(code):
     global _LAST_RT_ERR
     try:
-        time.sleep(0.15)
-        url = "https://" + "kabutan.jp/stock/"
-        res = _get_session().get(
-            url,
-            params={"code": code},
-            timeout=5,
-        )
+        time.sleep(0.1)
+        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
+        res = _get_session().get(url, timeout=5)
         if res.status_code != 200:
             _LAST_RT_ERR = f"HTTP {res.status_code}"
             return None
         html = res.text
 
-        mc = re.search(r'class=["\'][^"\']*kabuka[^"\']*["\'][^>]*>([\d,\.]+)', html)
+        mc = re.search(
+            r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
+            html,
+            re.S,
+        )
         if not mc:
-            mc = re.search(
-                r'id=["\']stockinfo_i1["\'].*?<span[^>]*>([\d,\.]+)円',
-                html,
-                re.S,
-            )
+            mc = re.search(r'"price":"([\d,\.]+)"', html)
 
-        mo = re.search(r"<th[^>]*>\s*始値\s*</th>\s*<td[^>]*>([\d,\.]+)", html)
+        mo = re.search(
+            r"始値</dt>\s*<dd[^>]*>.*?<span[^>]*>([\d,\.]+)</span>",
+            html,
+            re.S,
+        )
+        if not mo:
+            mo = re.search(r'"openPrice":"([\d,\.]+)"', html)
 
         c_val = float(mc.group(1).replace(",", "")) if mc else None
         o_val = float(mo.group(1).replace(",", "")) if mo else None
 
         if c_val and o_val:
-            return {"open": o_val, "close": c_val, "src": "株探即時"}
+            return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
         else:
             _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
     except Exception as e:
@@ -374,7 +376,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
         "グロースのみ",
     ]
     market_opt = c1_ui.selectbox("対象市場", markets)
-    modes = ["🔴 2段階（株探即時）", "⚡ 一括（日足キャッシュ）"]
+    modes = ["🔴 2段階（Yahoo即時）", "⚡ 一括（日足キャッシュ）"]
     rt_mode = c2_ui.selectbox("取得方式", modes)
     min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
     with c4_ui:
@@ -383,7 +385,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
             get_fixed_history.clear()
             get_today_quotes.clear()
             st.session_state.pop("rt_cache", None)
-            st.toast("確定足・当日足・株探キャッシュをクリアしました")
+            st.toast("確定足・当日足・即時キャッシュをクリアしました")
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
@@ -422,7 +424,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     only_c = uc and (not ua) and (not ub)
     direct_to_kabutan = uc and use_jp_rt and (not only_c)
     if only_c and use_jp_rt:
-        st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし当日足(1d)で高速スキャンします。")
+        st.info("ℹ️ 当日(C)のみ有効のため、全件即時取得をスキップし当日足(1d)で高速スキャンします。")
 
     target_codes = tuple(target_df["コード"].tolist())
     fixed_map = get_fixed_history(today_str, kw, target_codes)
@@ -490,7 +492,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 to_fetch.append(cd)
         if to_fetch:
             stxt = st.empty()
-            stxt.text(f"② 候補 {len(to_fetch)}件のみ株探即時取得中... (キャッシュ:{rt_cached}件)")
+            stxt.text(f"② 候補 {len(to_fetch)}件のみ即時取得中... (キャッシュ:{rt_cached}件)")
             with ThreadPoolExecutor(max_workers=4) as ex:
                 for cd, rt in zip(to_fetch, ex.map(fetch_jp_realtime, to_fetch)):
                     if rt:
@@ -575,8 +577,10 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
 if "up_df" in st.session_state:
     el = st.session_state.get("elapsed", 0)
     cc = st.session_state.get("cand_count", 0)
-    ran_rt, ok_n, ng_n, ch_n, err_msg = st.session_state.get("rt_stats", (False, 0, 0, 0, ""))
-    rt_txt = f" / 株探 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
+    stats = st.session_state.get("rt_stats", (False, 0, 0, 0, ""))
+    ran_rt, ok_n, ng_n, ch_n = stats[:4]
+    err_msg = stats[4] if len(stats) > 4 else ""
+    rt_txt = f" / 即時 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
     if ran_rt and ng_n > 0 and err_msg:
         rt_txt += f" [{err_msg}]"
     up_df = st.session_state["up_df"]
