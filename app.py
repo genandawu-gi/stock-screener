@@ -92,6 +92,8 @@ def get_jpx_tickers():
             continue
     st.error("有効なJPX一覧がありません。")
     return pd.DataFrame()
+
+
 def get_price_limit(p):
     table = [
         (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
@@ -114,12 +116,11 @@ def _num_html(fragment):
 
 def fetch_jp_realtime(code):
     try:
-        time.sleep(0.3)
-        base = "https://kabutan.jp"
+        time.sleep(0.15)
         res = _get_session().get(
-            base + "/stock/",
+            "https://kabutan.jp",
             params={"code": code},
-            timeout=5,
+            timeout=4,
         )
         if res.status_code != 200:
             return None
@@ -133,8 +134,6 @@ def fetch_jp_realtime(code):
     except Exception:
         pass
     return None
-
-
 def _clamp_pct(val):
     return round(min(99.0, max(0.1, float(val))), 2)
 
@@ -217,6 +216,8 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         c4 = st.checkbox("⑤S高/S安", value=defaults[4], key=f"{key}_c4", disabled=not use)
         chks.append(c4)
         return {"use": use, "chk": chks, "val": vals}
+
+
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
@@ -270,7 +271,7 @@ def _download_daily_chunk(bcodes):
     tks = [f"{c}.T" for c in bcodes]
     try:
         d_day = yf.download(
-            tks, period="7d", interval="1d", group_by="ticker",
+            tks, period="5d", interval="1d", group_by="ticker",
             progress=False, threads=False,
         )
     except Exception:
@@ -296,8 +297,6 @@ def _download_daily_chunk(bcodes):
         except Exception:
             continue
     return out
-
-
 jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
@@ -314,7 +313,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     with c4_ui:
         st.write("")
         if st.button("🔄 再取得"):
-            st.session_state.pop("daily_cache", None)
+            st.session_state.pop("daily_cache_map", None)
             st.session_state.pop("rt_cache", None)
             st.toast("日足・株探キャッシュをクリアしました")
     use_jp_rt = "2段階" in rt_mode
@@ -332,6 +331,7 @@ if not jpx_df.empty:
     kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
     target_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
 st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）")
+
 if st.button("🚀 スクリーニング開始", type="primary", use_container_width=True):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
@@ -355,37 +355,44 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     if only_c and use_jp_rt:
         st.info("ℹ️ 当日(C)のみ有効のため、株探全件取得をスキップし日足で高速スキャンします。")
 
-    d_cache = st.session_state.get("daily_cache")
-    if (
-        d_cache
-        and d_cache.get("day") == today_str
-        and (time.time() - d_cache.get("ts", 0)) < 900
-    ):
-        all_daily = d_cache["data"]
-    else:
-        all_codes = jpx_df["コード"].tolist()
-        bsz = 500
-        chunks = [all_codes[i : i + bsz] for i in range(0, len(all_codes), bsz)]
+    cache_store = st.session_state.setdefault("daily_cache_map", {})
+    if cache_store.get("day") != today_str:
+        cache_store.clear()
+        cache_store["day"] = today_str
+        cache_store["data"] = {}
+        cache_store["ts"] = {}
+
+    now_ts = time.time()
+    cached_data = cache_store["data"]
+    cached_ts = cache_store["ts"]
+    target_codes = target_df["コード"].tolist()
+
+    missing_codes = [
+        c for c in target_codes
+        if c not in cached_data or (now_ts - cached_ts.get(c, 0)) >= 900
+    ]
+
+    if missing_codes:
+        bsz = 1000
+        chunks = [missing_codes[i : i + bsz] for i in range(0, len(missing_codes), bsz)]
         pbar, stxt = st.progress(0), st.empty()
-        all_daily = {}
-        with ThreadPoolExecutor(max_workers=3) as ex:
+        fetched_ts = time.time()
+        with ThreadPoolExecutor(max_workers=4) as ex:
             for idx, part in enumerate(ex.map(_download_daily_chunk, chunks), start=1):
-                all_daily.update(part)
-                stxt.text(f"① 全銘柄日足を並列取得中... ({idx}/{len(chunks)})")
+                cached_data.update(part)
+                for k in part:
+                    cached_ts[k] = fetched_ts
+                stxt.text(f"① 日足を並列取得中... ({idx}/{len(chunks)} バッチ / {len(missing_codes):,}銘柄)")
                 pbar.progress(idx / len(chunks))
         pbar.empty()
         stxt.empty()
-        if all_daily:
-            st.session_state["daily_cache"] = {
-                "day": today_str,
-                "ts": time.time(),
-                "data": all_daily,
-            }
+
+    all_daily = cached_data
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     need_len = 4 if ua else (3 if ub else 2)
     candidates = []
-    for code in target_df["コード"]:
+    for code in target_codes:
         item = all_daily.get(code)
         if item is None:
             continue
@@ -435,7 +442,6 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                 "o0": o0, "c0": c0, "has_today": has_today, "dir_hits": dir_hits,
             }
         )
-
     rt_map = {}
     rt_ok, rt_ng, rt_cached = 0, 0, 0
     if run_jp_rt and candidates:
@@ -453,7 +459,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         if to_fetch:
             stxt = st.empty()
             stxt.text(f"② 株探取得中... ({len(to_fetch)}件 / キャッシュ:{rt_cached}件)")
-            with ThreadPoolExecutor(max_workers=2) as ex:
+            with ThreadPoolExecutor(max_workers=4) as ex:
                 for cd, rt in zip(to_fetch, ex.map(fetch_jp_realtime, to_fetch)):
                     if rt:
                         rt_map[cd] = rt
