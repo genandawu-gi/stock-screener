@@ -103,6 +103,18 @@ def get_price_limit(p):
     return next((lim for price, lim in table if p < price), 10000000)
 
 
+def _extract_yahoo_field(html, label):
+    # 「始値」などのラベル直後の <dd> 内の数値のみを厳密に抽出（別項目への飛び火を防止）
+    pat = rf">{label}<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>"
+    m = re.search(pat, html, re.S)
+    if m:
+        plain = re.sub(r"<[^>]+>", " ", m.group(1))
+        nm = re.search(r"([\d,]+(?:\.\d+)?)", plain)
+        if nm:
+            return float(nm.group(1).replace(",", ""))
+    return None
+
+
 def fetch_jp_realtime(code):
     global _LAST_RT_ERR
     try:
@@ -114,6 +126,7 @@ def fetch_jp_realtime(code):
             return None
         html = res.text
 
+        # 現在値
         mc = re.search(
             r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
             html,
@@ -121,15 +134,15 @@ def fetch_jp_realtime(code):
         )
         if not mc:
             mc = re.search(r'"price"\s*:\s*"?([\d,\.]+)"?', html)
-
-        mo = re.search(r'"openPrice"\s*:\s*"?([\d,\.]+)"?', html)
-        if not mo:
-            mo = re.search(r'"open"\s*:\s*"?([\d,\.]+)"?', html)
-        if not mo:
-            mo = re.search(r"始値.*?</(?:dt|th|span|div)>.*?([\d,\.]+)", html, re.S)
-
         c_val = float(mc.group(1).replace(",", "")) if mc else None
-        o_val = float(mo.group(1).replace(",", "")) if mo else None
+
+        # 始値（JSONキーまたは <dt>始値</dt><dd>...</dd> の厳密一致のみ）
+        o_val = None
+        mo_json = re.search(r'"openPrice"\s*:\s*"?([\d,\.]+)"?', html)
+        if mo_json:
+            o_val = float(mo_json.group(1).replace(",", ""))
+        if not o_val:
+            o_val = _extract_yahoo_field(html, "始値")
 
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
