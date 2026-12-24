@@ -120,15 +120,27 @@ def fetch_jp_realtime(code):
         res = _get_session().get(
             "https://kabutan.jp",
             params={"code": code},
-            timeout=4,
+            timeout=5,
         )
         if res.status_code != 200:
             return None
         html = res.text
+
         mc = _RE_KABUKA.search(html)
+        if not mc:
+            mc = re.search(
+                r'<div[^>]*id=["\']stockinfo_i1["\'][^>]*>.*?<span[^>]*>([\d,\.]+)円</span>',
+                html,
+                re.S,
+            )
+
         mo = _RE_OPEN.search(html)
+        if not mo:
+            mo = re.search(r"始値</th>\s*<td[^>]*>(.*?)</td>", html, re.S)
+
         c_val = _num_html(mc.group(1)) if mc else None
         o_val = _num_html(mo.group(1)) if mo else None
+
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "株探即時"}
     except Exception:
@@ -160,7 +172,7 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
     rows = [
         (f"①{prev_lbl}比(±％)", dvals[0]),
         ("②順寄比(±％)", dvals[1]),
-        ("③逆寄比(±％)", dvals[2]),
+        ("③逆10%寄比(±％)", dvals[2]),
         (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
@@ -227,6 +239,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     p1, p2, p3, p4 = cfg["val"]
     r_prev = (cl - prev_c) / prev_c
     r_open = (cl - op) / op
+    r_gap = (op - prev_c) / prev_c
     sgn = "+" if is_up else "-"
     conds, labels = [], []
     if is_up:
@@ -238,8 +251,8 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             conds.append((op >= prev_c) and (r_open >= p2 / 100.0))
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((op < prev_c) and (r_open >= p3 / 100.0))
-            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
+            conds.append((r_gap <= -0.10) and (r_open >= p3 / 100.0))
+            labels.append(f"③{r_txt}10%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op < prev_c) and (r_prev >= p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -255,8 +268,8 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             conds.append((op <= prev_c) and (r_open <= -p2 / 100.0))
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((op > prev_c) and (r_open <= -p3 / 100.0))
-            labels.append(f"③{r_txt}寄比({sgn}{p3:g}%)")
+            conds.append((r_gap >= 0.10) and (r_open <= -p3 / 100.0))
+            labels.append(f"③{r_txt}10%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op > prev_c) and (r_prev <= -p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -493,16 +506,18 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
                         rt_ng += 1
             stxt.empty()
 
-    # 株探で取得失敗した銘柄があればyfinanceの当日足で補完（引け後・メンテ対策）
-    failed_codes = tuple(
+    failed_codes = [
         it["code"] for it in candidates if direct_to_kabutan and it["code"] not in rt_map
-    )
+    ]
     if uc and failed_codes:
-        fallback_map = get_today_quotes(today_str, kw, failed_codes)
+        fallback_raw = _download_chunk(failed_codes, "1d")
         for it in candidates:
-            if it["code"] in fallback_map:
-                it["o0"], it["c0"] = fallback_map[it["code"]]
-                it["has_today"] = True
+            cd = it["code"]
+            if cd in fallback_raw:
+                dates, ops, cls = fallback_raw[cd]
+                if dates[-1] >= today_str:
+                    it["o0"], it["c0"] = float(ops[-1]), float(cls[-1])
+                    it["has_today"] = True
 
     up_hits, dn_hits = [], []
     for it in candidates:
