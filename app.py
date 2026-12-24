@@ -150,7 +150,7 @@ def _set_group_checks(key, state):
 
 
 def _step_value(state_key, delta):
-    default_v = 10.0 if state_key.endswith("_v0") else 5.0
+    default_v = 10.0 if (state_key.endswith("_v0") or state_key.endswith("_v2")) else 5.0
     cur = st.session_state.get(state_key, default_v)
     st.session_state[state_key] = _clamp_pct(cur + delta)
 
@@ -158,15 +158,15 @@ def _step_value(state_key, delta):
 def _step_group_values(key, delta):
     for i in range(4):
         sk = f"{key}_v{i}"
-        default_v = 10.0 if i == 0 else 5.0
+        default_v = 10.0 if i in (0, 2) else 5.0
         st.session_state[sk] = _clamp_pct(st.session_state.get(sk, default_v) + delta)
 
 
-def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
+def render_group(col, key, title, prev_lbl, use_default, defaults, dvals, rev_gap_pct):
     rows = [
         (f"①{prev_lbl}比(±％)", dvals[0]),
         ("②順寄比(±％)", dvals[1]),
-        ("③逆10%寄比(±％)", dvals[2]),
+        (f"③逆{rev_gap_pct:g}%寄比(±％)", dvals[2]),
         (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
     with col, st.container(border=True, key=f"grp_{key}"):
@@ -224,7 +224,7 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         return {"use": use, "chk": chks, "val": vals}
 
 
-def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
+def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl, rev_gap_pct):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
         return True, []
@@ -234,6 +234,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     r_prev = (cl - prev_c) / prev_c
     r_open = (cl - op) / op
     r_gap = (op - prev_c) / prev_c
+    gap_th = rev_gap_pct / 100.0
     sgn = "+" if is_up else "-"
     conds, labels = [], []
     if is_up:
@@ -245,8 +246,8 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             conds.append((op >= prev_c) and (r_open >= p2 / 100.0))
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((r_gap <= -0.10) and (r_open >= p3 / 100.0))
-            labels.append(f"③{r_txt}10%寄比({sgn}{p3:g}%)")
+            conds.append((r_gap <= -gap_th) and (r_open >= p3 / 100.0))
+            labels.append(f"③{r_txt}{rev_gap_pct:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op < prev_c) and (r_prev >= p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -262,8 +263,8 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             conds.append((op <= prev_c) and (r_open <= -p2 / 100.0))
             labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
         if f3:
-            conds.append((r_gap >= 0.10) and (r_open <= -p3 / 100.0))
-            labels.append(f"③{r_txt}10%寄比({sgn}{p3:g}%)")
+            conds.append((r_gap >= gap_th) and (r_open <= -p3 / 100.0))
+            labels.append(f"③{r_txt}{rev_gap_pct:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op > prev_c) and (r_prev <= -p4 / 100.0))
             labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
@@ -366,7 +367,7 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
 
 jpx_df = get_jpx_tickers()
 with st.expander("⚙️ 条件・設定", expanded=True):
-    c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
+    c1_ui, c2_ui, c3_ui, c4_ui, c5_ui = st.columns([1.4, 1.1, 0.75, 0.85, 0.6])
     markets = [
         "東証全株式（プライム・スタンダード・グロース）",
         "プライムのみ",
@@ -377,7 +378,10 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     modes = ["🔴 2段階（Yahoo即時）", "⚡ 一括（日足キャッシュ）"]
     rt_mode = c2_ui.selectbox("取得方式", modes)
     min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
-    with c4_ui:
+    rev_gap_pct = c4_ui.number_input(
+        "③逆ギャップ(％)", min_value=0.1, max_value=99.0, value=10.0, step=1.0, format="%g"
+    )
+    with c5_ui:
         st.write("")
         if st.button("🔄 再取得"):
             get_fixed_history.clear()
@@ -388,10 +392,10 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
     on_all = [True, True, True, True, True]
-    d_all = [10.0, 5.0, 5.0, 5.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all)
-    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all)
-    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
+    d_all = [10.0, 5.0, 10.0, 5.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, on_all, d_all, rev_gap_pct)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all, rev_gap_pct)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all, rev_gap_pct)
 
 target_df = pd.DataFrame()
 kw = ""
@@ -450,19 +454,19 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         dir_hits = {}
         for is_up in (True, False):
             ok_a, ma = (
-                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前")
+                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前", rev_gap_pct)
                 if ua
                 else (True, [])
             )
             ok_b, mb = (
-                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前")
+                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前", rev_gap_pct)
                 if ub
                 else (True, [])
             )
             if not (ok_a and ok_b):
                 continue
             if only_c:
-                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
+                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日", rev_gap_pct)[0]:
                     continue
             dir_hits[is_up] = (ma, mb)
         if not dir_hits:
@@ -527,7 +531,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         c3, c2, c1 = it["c3"], it["c2"], it["c1"]
         for is_up, (ma, mb) in it["dir_hits"].items():
             ok_c, mc = (
-                eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")
+                eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日", rev_gap_pct)
                 if uc
                 else (True, [])
             )
