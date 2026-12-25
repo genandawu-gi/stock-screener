@@ -91,31 +91,13 @@ def get_jpx_tickers():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_auto_tob_exclusions(day_str):
-    """JPXの監理・整理銘柄 ＋ 直近3日間の適時開示（公開買付・MBO等）からTOB関連コードを事前取得"""
+    """直近3日間の適時開示（公開買付・MBO・完全子会社化等）からTOB関連コードを事前取得（監理・整理銘柄は除外しない）"""
     excluded = set()
     details = {}
     sess = _get_session()
 
-    # 1. JPX 監理・整理銘柄一覧（上場廃止・TOB手続き中の銘柄）
-    jpx_urls = [
-        "https://jpx.co.jp",
-        "https://jpx.co.jp",
-    ]
-    for u in jpx_urls:
-        try:
-            r = sess.get(u, timeout=4)
-            if r.status_code == 200:
-                r.encoding = r.apparent_encoding
-                # テーブル内の4桁または4桁英数字(2024年〜の新証券コード対応)を抽出
-                for m in re.finditer(r"<td[^>]*>\s*([0-9][0-9A-Z]{3})\s*</td>", r.text):
-                    c = m.group(1)
-                    excluded.add(c)
-                    details[c] = "JPX監理/整理"
-        except Exception:
-            pass
-
-    # 2. 株探 適時開示速報（直近3日分の「公開買付」「MBO」「完全子会社化」等）
-    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト|株式併合)")
+    # 株探 適時開示速報（直近3日分の「公開買付」「MBO」「完全子会社化」等）
+    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
     base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
     for d_off in range(4):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
@@ -136,7 +118,7 @@ def get_auto_tob_exclusions(day_str):
                         plain = re.sub(r"<[^>]+>", " ", row)
                         if tob_kw.search(plain):
                             excluded.add(code)
-                            details[code] = f"適時開示({dt_str[4:]})"
+                            details[code] = f"適時開示({dt_str[4:6]}/{dt_str[6:]})"
                 if not found_row or "次のページ" not in html:
                     break
             except Exception:
@@ -479,17 +461,17 @@ with st.expander("⚙️ 条件・設定", expanded=True):
             st.session_state.pop("rt_cache", None)
             st.toast("確定足・当日足・即時・TOB除外キャッシュをクリアしました")
 
-    # TOB等の事前除外設定UI
-    t1_ui, t2_ui = st.columns([1.2, 2.5])
+    # TOB等の事前除外設定UI（監理・整理銘柄は対象に残す）
+    t1_ui, t2_ui = st.columns([1.3, 2.4])
     auto_exclude_tob = t1_ui.checkbox(
-        "🛡️ TOB/MBO・監理銘柄を事前除外",
+        "🛡️ TOB/MBO銘柄を事前除外（監理・整理は残す）",
         value=True,
-        help="JPXの監理/整理銘柄と直近の適時開示(公開買付/MBO等)から該当コードを自動取得し、検索前に除外します。",
+        help="直近の適時開示やYahooニュースから公開買付(TOB)・MBO・完全子会社化の銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
     )
     manual_exclude_str = t2_ui.text_input(
         "手動除外コード（カンマ・スペース区切り）",
         value="",
-        placeholder="例: 7203, 9984（ここに書いたコードも検索対象から外します）",
+        placeholder="例: 7203, 9984（個別に弾きたいコードがあれば入力）",
     )
 
     use_jp_rt = "2段階" in rt_mode
@@ -527,17 +509,17 @@ if not jpx_df.empty:
         target_df = sub_df
 
 excl_caption = (
-    f" ｜ 事前除外: {excluded_hit_count}銘柄（自動検知:{len(auto_excl_set)} / 手動:{len(manual_excl_set)}）"
+    f" ｜ 事前除外: {excluded_hit_count}銘柄（TOB/MBO検知:{len(auto_excl_set)} / 手動:{len(manual_excl_set)}）"
     if (auto_exclude_tob or manual_excl_set)
     else ""
 )
 st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）{excl_caption}")
 
 if auto_exclude_tob and excluded_hit_count > 0:
-    with st.expander(f"🛡️ 事前除外された銘柄一覧を確認（{excluded_hit_count}件）", expanded=False):
+    with st.expander(f"🛡️ 事前除外されたTOB/MBO銘柄を確認（{excluded_hit_count}件）", expanded=False):
         excl_rows = jpx_df[jpx_df["コード"].isin(all_excl_set)].copy()
         excl_rows["除外理由"] = excl_rows["コード"].map(
-            lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/監理")
+            lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/MBO")
         )
         st.dataframe(excl_rows, use_container_width=True, hide_index=True)
 
