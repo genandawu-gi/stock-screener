@@ -91,17 +91,34 @@ def get_jpx_tickers():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_auto_tob_exclusions(day_str):
-    """直近3日間の適時開示（公開買付・MBO・完全子会社化等）からTOB関連コードを事前取得（監理・整理銘柄は除外しない）"""
+    """現在実施中のTOB・MBO銘柄コードを複数ソースから事前取得（監理・整理銘柄は除外しない）"""
     excluded = set()
     details = {}
     sess = _get_session()
-
-    # 株探 適時開示速報（直近3日分の「公開買付」「MBO」「完全子会社化」等）
     tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
+
+    # 1. TOB専門まとめサイト（直近1〜2ヶ月で進行中のTOB銘柄を一括取得）
+    tob_sites = [
+        ("https://tob-memo.com", r"（([0-9][0-9A-Z]{3})）"),
+        ("https://maonline.jp", r"＜([0-9][0-9A-Z]{3})＞"),
+    ]
+    for url, pat in tob_sites:
+        try:
+            r = sess.get(url, timeout=5)
+            if r.status_code == 200:
+                r.encoding = r.apparent_encoding
+                for m in re.finditer(pat, r.text):
+                    c = m.group(1)
+                    excluded.add(c)
+                    details[c] = "TOB進行中リスト"
+        except Exception:
+            pass
+
+    # 2. 株探 適時開示速報（直近5日分の「公開買付」「MBO」「完全子会社化」等）
     base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
-    for d_off in range(4):
+    for d_off in range(6):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
-        for page in range(1, 4):
+        for page in range(1, 5):
             try:
                 u = f"https://kabutan.jp{dt_str}&page={page}"
                 r = sess.get(u, timeout=4)
@@ -466,7 +483,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     auto_exclude_tob = t1_ui.checkbox(
         "🛡️ TOB/MBO銘柄を事前除外（監理・整理は残す）",
         value=True,
-        help="直近の適時開示やYahooニュースから公開買付(TOB)・MBO・完全子会社化の銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
+        help="TOB進行中リスト・直近の適時開示・Yahooニュースから公開買付(TOB)・MBO・完全子会社化の銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
     )
     manual_exclude_str = t2_ui.text_input(
         "手動除外コード（カンマ・スペース区切り）",
