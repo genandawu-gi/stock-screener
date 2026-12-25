@@ -89,6 +89,62 @@ def get_jpx_tickers():
     return pd.DataFrame()
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_auto_tob_exclusions(day_str):
+    """JPXの監理・整理銘柄 ＋ 直近3日間の適時開示（公開買付・MBO等）からTOB関連コードを事前取得"""
+    excluded = set()
+    details = {}
+    sess = _get_session()
+
+    # 1. JPX 監理・整理銘柄一覧（上場廃止・TOB手続き中の銘柄）
+    jpx_urls = [
+        "https://jpx.co.jp",
+        "https://jpx.co.jp",
+    ]
+    for u in jpx_urls:
+        try:
+            r = sess.get(u, timeout=4)
+            if r.status_code == 200:
+                r.encoding = r.apparent_encoding
+                # テーブル内の4桁または4桁英数字(2024年〜の新証券コード対応)を抽出
+                for m in re.finditer(r"<td[^>]*>\s*([0-9][0-9A-Z]{3})\s*</td>", r.text):
+                    c = m.group(1)
+                    excluded.add(c)
+                    details[c] = "JPX監理/整理"
+        except Exception:
+            pass
+
+    # 2. 株探 適時開示速報（直近3日分の「公開買付」「MBO」「完全子会社化」等）
+    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト|株式併合)")
+    base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
+    for d_off in range(4):
+        dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
+        for page in range(1, 4):
+            try:
+                u = f"https://kabutan.jp{dt_str}&page={page}"
+                r = sess.get(u, timeout=4)
+                if r.status_code != 200:
+                    break
+                html = r.text
+                rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
+                found_row = False
+                for row in rows:
+                    cm = re.search(r"/stock/\?code=([0-9A-Z]{4})", row)
+                    if cm:
+                        found_row = True
+                        code = cm.group(1)
+                        plain = re.sub(r"<[^>]+>", " ", row)
+                        if tob_kw.search(plain):
+                            excluded.add(code)
+                            details[code] = f"適時開示({dt_str[4:]})"
+                if not found_row or "次のページ" not in html:
+                    break
+            except Exception:
+                break
+
+    return excluded, details
+
+
 def get_price_limit(p):
     table = [
         (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
@@ -104,7 +160,6 @@ def get_price_limit(p):
 
 
 def _extract_yahoo_field(html, label):
-    # 「始値」などのラベル直後の <dd> 内の数値のみを厳密に抽出（別項目への飛び火を防止）
     pat = rf">{label}<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>"
     m = re.search(pat, html, re.S)
     if m:
@@ -126,7 +181,9 @@ def fetch_jp_realtime(code):
             return None
         html = res.text
 
-        # 現在値
+        # Yahoo個別ページ内の直近ニュース等にTOB/MBO文言があれば事前除外漏れをブロック
+        is_tob = bool(re.search(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化)", html))
+
         mc = re.search(
             r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
             html,
@@ -136,7 +193,6 @@ def fetch_jp_realtime(code):
             mc = re.search(r'"price"\s*:\s*"?([\d,\.]+)"?', html)
         c_val = float(mc.group(1).replace(",", "")) if mc else None
 
-        # 始値（JSONキーまたは <dt>始値</dt><dd>...</dd> の厳密一致のみ）
         o_val = None
         mo_json = re.search(r'"openPrice"\s*:\s*"?([\d,\.]+)"?', html)
         if mo_json:
@@ -145,14 +201,12 @@ def fetch_jp_realtime(code):
             o_val = _extract_yahoo_field(html, "始値")
 
         if c_val and o_val:
-            return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
+            return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": is_tob}
         else:
             _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
     except Exception as e:
         _LAST_RT_ERR = str(e)
     return None
-
-
 def _clamp_pct(val):
     return round(min(99.0, max(0.1, float(val))), 2)
 
@@ -305,6 +359,8 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
             labels.append(f"⑤{s_txt}")
     matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
+
+
 def _download_chunk(bcodes, period_str="5d"):
     tks = [f"{c}.T" for c in bcodes]
     try:
@@ -398,6 +454,10 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
 
 
 jpx_df = get_jpx_tickers()
+jst = datetime.timezone(datetime.timedelta(hours=9))
+now_jst = datetime.datetime.now(jst)
+today_str = now_jst.date().strftime("%Y-%m-%d")
+
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
     markets = [
@@ -415,8 +475,23 @@ with st.expander("⚙️ 条件・設定", expanded=True):
         if st.button("🔄 再取得"):
             get_fixed_history.clear()
             get_today_quotes.clear()
+            get_auto_tob_exclusions.clear()
             st.session_state.pop("rt_cache", None)
-            st.toast("確定足・当日足・即時キャッシュをクリアしました")
+            st.toast("確定足・当日足・即時・TOB除外キャッシュをクリアしました")
+
+    # TOB等の事前除外設定UI
+    t1_ui, t2_ui = st.columns([1.2, 2.5])
+    auto_exclude_tob = t1_ui.checkbox(
+        "🛡️ TOB/MBO・監理銘柄を事前除外",
+        value=True,
+        help="JPXの監理/整理銘柄と直近の適時開示(公開買付/MBO等)から該当コードを自動取得し、検索前に除外します。",
+    )
+    manual_exclude_str = t2_ui.text_input(
+        "手動除外コード（カンマ・スペース区切り）",
+        value="",
+        placeholder="例: 7203, 9984（ここに書いたコードも検索対象から外します）",
+    )
+
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
@@ -426,13 +501,45 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, on_all, d_all)
     cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, on_all, d_all)
 
+# 事前除外リストの構築（キャッシュ利用のため2回目以降は0秒）
+auto_excl_set, auto_excl_details = (
+    get_auto_tob_exclusions(today_str) if auto_exclude_tob else (set(), {})
+)
+manual_excl_set = {
+    c.strip().upper()
+    for c in re.split(r"[,\s、]+", manual_exclude_str)
+    if c.strip()
+}
+all_excl_set = auto_excl_set | manual_excl_set
+
 target_df = pd.DataFrame()
 kw = ""
+excluded_hit_count = 0
 if not jpx_df.empty:
     m_keys = ["プライム", "スタンダード", "グロース"]
     kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
-    target_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
-st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）")
+    sub_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
+    if all_excl_set:
+        is_excl = sub_df["コード"].isin(all_excl_set)
+        excluded_hit_count = int(is_excl.sum())
+        target_df = sub_df[~is_excl]
+    else:
+        target_df = sub_df
+
+excl_caption = (
+    f" ｜ 事前除外: {excluded_hit_count}銘柄（自動検知:{len(auto_excl_set)} / 手動:{len(manual_excl_set)}）"
+    if (auto_exclude_tob or manual_excl_set)
+    else ""
+)
+st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）{excl_caption}")
+
+if auto_exclude_tob and excluded_hit_count > 0:
+    with st.expander(f"🛡️ 事前除外された銘柄一覧を確認（{excluded_hit_count}件）", expanded=False):
+        excl_rows = jpx_df[jpx_df["コード"].isin(all_excl_set)].copy()
+        excl_rows["除外理由"] = excl_rows["コード"].map(
+            lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/監理")
+        )
+        st.dataframe(excl_rows, use_container_width=True, hide_index=True)
 
 if st.button("🚀 スクリーニング開始", type="primary", use_container_width=True):
     if target_df.empty:
@@ -446,9 +553,6 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         st.stop()
 
     t0_sec = time.time()
-    jst = datetime.timezone(datetime.timedelta(hours=9))
-    now_jst = datetime.datetime.now(jst)
-    today_str = now_jst.date().strftime("%Y-%m-%d")
     if (now_jst.weekday() >= 5 or now_jst.hour < 9) and uc:
         st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
 
@@ -554,6 +658,9 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         has_today, src_tag = it["has_today"], "20分遅"
         if code in rt_map:
             rt = rt_map[code]
+            # Yahoo個別ページ内のニュース等でTOB/MBOが検知された場合も除外
+            if auto_exclude_tob and rt.get("is_tob"):
+                continue
             o0, c0, src_tag, has_today = rt["open"], rt["close"], rt["src"], True
         if uc and ((not has_today) or (c0 is not None and c0 <= min_price)):
             continue
