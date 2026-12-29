@@ -494,9 +494,9 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
     ga, gb, gc = st.columns(3)
-    # Aの⑤のみON、B・Cの⑤はOFF
+    # Aは①〜⑤すべてON、B・Cは①と⑤がOFF
     chks_a = [True, True, True, True, True]
-    chks_bc = [True, True, True, True, False]
+    chks_bc = [False, True, True, True, False]
     d_all = [10.0, 5.0, 10.0, 5.0]
     cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, chks_a, d_all)
     cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, chks_bc, d_all)
