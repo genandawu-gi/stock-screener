@@ -4,6 +4,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+
 import pandas as pd
 import requests
 import streamlit as st
@@ -11,7 +12,6 @@ import yfinance as yf
 
 st.set_page_config(page_title="東証リアルタイムスクリーナー", layout="wide")
 st.title("⚡ 東証リアルタイム・スクリーナー")
-
 st.markdown(
     """
 <style>
@@ -23,16 +23,16 @@ div[data-testid='stNumberInput'] button{display:none;}
 .st-key-grp_a div[data-testid='stNumberInput'] > div,
 .st-key-grp_b div[data-testid='stNumberInput'] > div,
 .st-key-grp_c div[data-testid='stNumberInput'] > div{
-border-radius:0;border-left:none;border-right:none;height:28px;min-height:28px;
+    border-radius:0;border-left:none;border-right:none;height:28px;min-height:28px;
 }
 .st-key-grp_a div[data-testid='stNumberInput'] input,
 .st-key-grp_b div[data-testid='stNumberInput'] input,
 .st-key-grp_c div[data-testid='stNumberInput'] input{
-padding:0 1px;text-align:center;font-size:12px;height:26px;
+    padding:0 1px;text-align:center;font-size:12px;height:26px;
 }
 div[class*='st-key-step_']{gap:0 !important;}
 div[class*='st-key-step_'] button{
-min-height:28px;height:28px;width:22px;min-width:22px;padding:0;font-size:12px;line-height:1;
+    min-height:28px;height:28px;width:22px;min-width:22px;padding:0;font-size:12px;line-height:1;
 }
 div[class*='_dec_'] button{border-radius:6px 0 0 6px;}
 div[class*='_inc_'] button{border-radius:0 6px 6px 0;}
@@ -97,28 +97,36 @@ def get_auto_tob_exclusions(day_str):
     sess = _get_session()
     tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
 
-    tob_sites = [
-        ("https://" + "tob-memo.com", r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]"),
-        ("https://" + "maonline.jp/tob_list", r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]"),
-    ]
-    for url, pat in tob_sites:
-        try:
-            r = sess.get(url, timeout=5)
-            if r.status_code == 200:
-                r.encoding = r.apparent_encoding
-                for m in re.finditer(pat, r.text):
-                    c = m.group(1)
-                    excluded.add(c)
-                    details[c] = "TOB進行中リスト"
-        except Exception:
-            pass
+    # TOBメモは「直近のTOB案件」ブロックのみに限定し、買付者コードや終了済み案件の誤除外を防止
+    try:
+        r = sess.get("https://tob-memo.com", timeout=5)
+        if r.status_code == 200:
+            r.encoding = r.apparent_encoding
+            sec = r.text.split("TOB案件一覧を見る")[0]
+            for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", sec):
+                c = m.group(1)
+                excluded.add(c)
+                details[c] = "TOB進行中リスト(TOBメモ)"
+    except Exception:
+        pass
+
+    try:
+        r = sess.get("https://maonline.jp", timeout=5)
+        if r.status_code == 200:
+            r.encoding = r.apparent_encoding
+            for m in re.finditer(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", r.text):
+                c = m.group(1)
+                excluded.add(c)
+                details[c] = "TOB進行中リスト(MAonline)"
+    except Exception:
+        pass
 
     base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
-    for d_off in range(6):
+    for d_off in range(8):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
         for page in range(1, 5):
             try:
-                u = "https://" + f"kabutan.jp/disclosures/?date={dt_str}&page={page}"
+                u = f"https://kabutan.jp{dt_str}&page={page}"
                 r = sess.get(u, timeout=4)
                 if r.status_code != 200:
                     break
@@ -148,8 +156,8 @@ def get_price_limit(p):
         (10000, 1500), (15000, 3000), (20000, 4000), (30000, 5000), (50000, 7000),
         (70000, 10000), (100000, 15000), (150000, 30000), (200000, 40000), (300000, 50000),
         (500000, 70000), (700000, 100000), (1000000, 150000), (1500000, 300000), (2000000, 400000),
-        (3000000, 500000), (5000000, 700000), (7000000, 1000000), (10000000, 1500000),
-        (15000000, 3000000), (20000000, 4000000), (30000000, 5000000), (50000000, 7000000),
+        (3000000, 500000), (5000000, 700000), (7000000, 1000000), (10000000, 1500000), (15000000, 3000000),
+        (20000000, 4000000), (30000000, 5000000), (50000000, 7000000),
     ]
     return next((lim for price, lim in table if p < price), 10000000)
 
@@ -169,13 +177,12 @@ def fetch_jp_realtime(code):
     global _LAST_RT_ERR
     try:
         time.sleep(0.1)
-        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
+        url = f"https://yahoo.co.jp{code}.T"
         res = _get_session().get(url, timeout=5)
         if res.status_code != 200:
             _LAST_RT_ERR = f"HTTP {res.status_code}"
             return None
         html = res.text
-
         c_val = None
         for pat in [
             r'"price"\s*:\s*"?([\d,\.]+)"?',
@@ -186,7 +193,6 @@ def fetch_jp_realtime(code):
             if mc:
                 c_val = float(mc.group(1).replace(",", ""))
                 break
-
         o_val = None
         for pat in [
             r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
@@ -198,7 +204,6 @@ def fetch_jp_realtime(code):
                 break
         if not o_val:
             o_val = _extract_yahoo_field(html, "始値")
-
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": False}
         else:
@@ -218,7 +223,11 @@ def _set_group_checks(key, state):
 
 
 def _step_value(state_key, delta):
-    default_v = 10.0 if (state_key.endswith("_v0") or state_key.endswith("_v2") or state_key.endswith("_g2")) else 5.0
+    default_v = (
+        10.0
+        if (state_key.endswith("_v0") or state_key.endswith("_v2") or state_key.endswith("_g2"))
+        else 5.0
+    )
     cur = st.session_state.get(state_key, default_v)
     st.session_state[state_key] = _clamp_pct(cur + delta)
 
@@ -237,62 +246,126 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         ("③逆%→寄比%", dvals[2]),
         (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
+    if f"use_{key}" not in st.session_state:
+        st.session_state[f"use_{key}"] = use_default
+    for idx in range(4):
+        if f"{key}_c{idx}" not in st.session_state:
+            st.session_state[f"{key}_c{idx}"] = defaults[idx]
+        if f"{key}_v{idx}" not in st.session_state:
+            st.session_state[f"{key}_v{idx}"] = dvals[idx]
+    if f"{key}_g2" not in st.session_state:
+        st.session_state[f"{key}_g2"] = 10.0
+    if f"{key}_c4" not in st.session_state:
+        st.session_state[f"{key}_c4"] = defaults[4]
+
     with col, st.container(border=True, key=f"grp_{key}"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            use = st.checkbox(title, value=use_default, key=f"use_{key}")
+            use = st.checkbox(title, key=f"use_{key}")
             st.button(
-                "全ON", key=f"{key}_all_on", on_click=_set_group_checks, args=(key, True), disabled=not use,
+                "全ON",
+                key=f"{key}_all_on",
+                on_click=_set_group_checks,
+                args=(key, True),
+                disabled=not use,
             )
             st.button(
-                "全OFF", key=f"{key}_all_off", on_click=_set_group_checks, args=(key, False), disabled=not use,
+                "全OFF",
+                key=f"{key}_all_off",
+                on_click=_set_group_checks,
+                args=(key, False),
+                disabled=not use,
             )
             st.button(
-                "−1%", key=f"{key}_bulk_dec", on_click=_step_group_values, args=(key, -1.0), disabled=not use,
+                "−1%",
+                key=f"{key}_bulk_dec",
+                on_click=_step_group_values,
+                args=(key, -1.0),
+                disabled=not use,
             )
             st.button(
-                "＋1%", key=f"{key}_bulk_inc", on_click=_step_group_values, args=(key, 1.0), disabled=not use,
+                "＋1%",
+                key=f"{key}_bulk_inc",
+                on_click=_step_group_values,
+                args=(key, 1.0),
+                disabled=not use,
             )
+
         chks, vals = [], []
-        g2_val = 10.0
-        for idx, (lbl, dval) in enumerate(rows):
+        for idx, (lbl, _) in enumerate(rows):
             vkey = f"{key}_v{idx}"
             with st.container(
-                horizontal=True, vertical_alignment="center", horizontal_alignment="distribute",
+                horizontal=True,
+                vertical_alignment="center",
+                horizontal_alignment="distribute",
             ):
-                c = st.checkbox(
-                    lbl, value=defaults[idx], key=f"{key}_c{idx}", disabled=not use
-                )
+                c = st.checkbox(lbl, key=f"{key}_c{idx}", disabled=not use)
                 chks.append(c)
                 with st.container(
-                    horizontal=True, vertical_alignment="center", key=f"step_{key}_{idx}",
+                    horizontal=True,
+                    vertical_alignment="center",
+                    key=f"step_{key}_{idx}",
                 ):
                     if idx == 2:
                         gkey = f"{key}_g2"
                         st.button(
-                            "−", key=f"{key}_gdec_2", on_click=_step_value, args=(gkey, -1.0), disabled=not use,
+                            "−",
+                            key=f"{key}_gdec_2",
+                            on_click=_step_value,
+                            args=(gkey, -1.0),
+                            disabled=not use,
                         )
-                        g2_val = st.number_input(
-                            gkey, min_value=0.1, max_value=99.0, value=10.0, step=1.0, format="%g",
-                            key=gkey, disabled=not use, label_visibility="collapsed", width=34,
+                        st.number_input(
+                            gkey,
+                            min_value=0.1,
+                            max_value=99.0,
+                            step=1.0,
+                            format="%g",
+                            key=gkey,
+                            disabled=not use,
+                            label_visibility="collapsed",
+                            width=34,
                         )
                         st.button(
-                            "＋", key=f"{key}_ginc_2", on_click=_step_value, args=(gkey, 1.0), disabled=not use,
+                            "＋",
+                            key=f"{key}_ginc_2",
+                            on_click=_step_value,
+                            args=(gkey, 1.0),
+                            disabled=not use,
                         )
-                        st.markdown("<span style='margin:0 3px;font-size:12px;'>→</span>", unsafe_allow_html=True)
+                        st.markdown(
+                            "<span style='margin:0 3px;font-size:12px;'>→</span>",
+                            unsafe_allow_html=True,
+                        )
                     st.button(
-                        "−", key=f"{key}_dec_{idx}", on_click=_step_value, args=(vkey, -1.0), disabled=not use,
+                        "−",
+                        key=f"{key}_dec_{idx}",
+                        on_click=_step_value,
+                        args=(vkey, -1.0),
+                        disabled=not use,
                     )
                     v = st.number_input(
-                        vkey, min_value=0.1, max_value=99.0, value=dval, step=1.0, format="%g",
-                        key=vkey, disabled=not use, label_visibility="collapsed", width=34,
+                        vkey,
+                        min_value=0.1,
+                        max_value=99.0,
+                        step=1.0,
+                        format="%g",
+                        key=vkey,
+                        disabled=not use,
+                        label_visibility="collapsed",
+                        width=34,
                     )
                     vals.append(v)
                     st.button(
-                        "＋", key=f"{key}_inc_{idx}", on_click=_step_value, args=(vkey, 1.0), disabled=not use,
+                        "＋",
+                        key=f"{key}_inc_{idx}",
+                        on_click=_step_value,
+                        args=(vkey, 1.0),
+                        disabled=not use,
                     )
-        c4 = st.checkbox("⑤S高/S安", value=defaults[4], key=f"{key}_c4", disabled=not use)
+
+        c4 = st.checkbox("⑤S高/S安", key=f"{key}_c4", disabled=not use)
         chks.append(c4)
-    return {"use": use, "chk": chks, "val": vals, "g2": g2_val}
+        return {"use": use, "chk": chks, "val": vals, "g2": st.session_state[f"{key}_g2"]}
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
@@ -345,7 +418,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     return bool(matched), matched
 
 
-def _download_chunk(bcodes, period_str="5d"):
+def _download_chunk(bcodes, period_str="10d"):
     tks = [f"{c}.T" for c in bcodes]
     try:
         d_day = yf.download(
@@ -389,7 +462,7 @@ def get_fixed_history(day_str, market_kw, codes_tuple):
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
     with ThreadPoolExecutor(max_workers=4) as ex:
-        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "5d"), chunks), start=1):
+        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "10d"), chunks), start=1):
             raw.update(part)
             stxt.text(f"📦 初回のみ過去確定足(3日前〜前日)を取得中... ({idx}/{len(chunks)})")
             pbar.progress(idx / len(chunks))
@@ -439,6 +512,103 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
     return today_map
 
 
+# --- 前半のURL省略箇所を補完する上書き定義 ---
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_auto_tob_exclusions(day_str):
+    excluded = set()
+    details = {}
+    sess = _get_session()
+    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
+    try:
+        r = sess.get("https://" + "tob-memo.com", timeout=5)
+        if r.status_code == 200:
+            r.encoding = r.apparent_encoding
+            sec = r.text.split("TOB案件一覧を見る")[0]
+            for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", sec):
+                c = m.group(1)
+                excluded.add(c)
+                details[c] = "TOB進行中リスト(TOBメモ)"
+    except Exception:
+        pass
+    try:
+        r = sess.get("https://" + "maonline.jp/tob_list", timeout=5)
+        if r.status_code == 200:
+            r.encoding = r.apparent_encoding
+            for m in re.finditer(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", r.text):
+                c = m.group(1)
+                excluded.add(c)
+                details[c] = "TOB進行中リスト(MAonline)"
+    except Exception:
+        pass
+    base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
+    for d_off in range(8):
+        dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
+        for page in range(1, 5):
+            try:
+                u = "https://" + f"kabutan.jp/disclosures/?date={dt_str}&page={page}"
+                r = sess.get(u, timeout=4)
+                if r.status_code != 200:
+                    break
+                html = r.text
+                rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
+                found_row = False
+                for row in rows:
+                    cm = re.search(r"/stock/\?code=([0-9A-Z]{4})", row)
+                    if cm:
+                        found_row = True
+                        code = cm.group(1)
+                        plain = re.sub(r"<[^>]+>", " ", row)
+                        if tob_kw.search(plain):
+                            excluded.add(code)
+                            details[code] = f"適時開示({dt_str[4:6]}/{dt_str[6:]})"
+                if not found_row or "次のページ" not in html:
+                    break
+            except Exception:
+                break
+    return excluded, details
+
+
+def fetch_jp_realtime(code):
+    global _LAST_RT_ERR
+    try:
+        time.sleep(0.1)
+        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
+        res = _get_session().get(url, timeout=5)
+        if res.status_code != 200:
+            _LAST_RT_ERR = f"HTTP {res.status_code}"
+            return None
+        html = res.text
+        c_val = None
+        for pat in [
+            r'"price"\s*:\s*"?([\d,\.]+)"?',
+            r'"regularMarketPrice"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
+            r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
+        ]:
+            mc = re.search(pat, html, re.S)
+            if mc:
+                c_val = float(mc.group(1).replace(",", ""))
+                break
+        o_val = None
+        for pat in [
+            r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
+            r'"regularMarketOpen"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
+        ]:
+            mo = re.search(pat, html, re.S)
+            if mo:
+                o_val = float(mo.group(1).replace(",", ""))
+                break
+        if not o_val:
+            o_val = _extract_yahoo_field(html, "始値")
+        if c_val and o_val:
+            return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": False}
+        else:
+            _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
+    except Exception as e:
+        _LAST_RT_ERR = str(e)
+    return None
+# ---------------------------------------------
+
+
 jpx_df = get_jpx_tickers()
 jst = datetime.timezone(datetime.timedelta(hours=9))
 now_jst = datetime.datetime.now(jst)
@@ -477,15 +647,16 @@ with st.expander("⚙️ 条件・設定", expanded=True):
         placeholder="例: 7203, 9984（個別に弾きたいコードがあれば入力）",
     )
 
-use_jp_rt = "2段階" in rt_mode
-st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
-ga, gb, gc = st.columns(3)
-chks_a = [True, True, True, True, True]
-chks_bc = [False, True, True, True, False]
-d_all = [10.0, 5.0, 10.0, 5.0]
-cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, chks_a, d_all)
-cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, chks_bc, d_all)
-cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, chks_bc, d_all)
+    use_jp_rt = "2段階" in rt_mode
+    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
+
+    ga, gb, gc = st.columns(3)
+    chks_a = [True, True, True, True, True]
+    chks_bc = [False, True, True, True, False]
+    d_all = [10.0, 5.0, 10.0, 5.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, chks_a, d_all)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, chks_bc, d_all)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, chks_bc, d_all)
 
 auto_excl_set, auto_excl_details = (
     get_auto_tob_exclusions(today_str) if auto_exclude_tob else (set(), {})
@@ -542,13 +713,12 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     only_c = uc and (not ua) and (not ub)
     target_codes = tuple(target_df["コード"].tolist())
     fixed_map = get_fixed_history(today_str, kw, target_codes)
-
     today_map = {}
     if uc:
         today_map = get_today_quotes(today_str, kw, target_codes)
-
     yf_has_today = len(today_map) > 0
     direct_to_kabutan = uc and use_jp_rt and ((not only_c) or (not yf_has_today))
+
     if only_c and use_jp_rt and yf_has_today:
         st.info("ℹ️ 当日(C)のみ有効のため、当日足(1d)キャッシュで高速スキャンします。")
     elif only_c and use_jp_rt and (not yf_has_today):
@@ -718,7 +888,6 @@ if "up_df" in st.session_state:
         st.download_button("📥 上昇CSV", up_csv, "tse_up.csv", "text/csv")
     else:
         st.caption("該当なし")
-
     st.subheader(f"📉 下落 (-) — {len(dn_df)}件")
     if not dn_df.empty:
         dn_h = (len(dn_df) + 1) * 35 + 18
