@@ -349,54 +349,96 @@ def get_price_limit(p):
   return next((lim for price, lim in table if p < price), 10000000)
 
 
-def fetch_jp_realtime(code, today_str=None):
+def _fetch_kabutan_quote(code, today_str=None):
+  try:
+    sl = chr(47)
+    url = "".join(
+        ["https:", sl, sl, "kabutan", ".jp", sl, "stock", sl, f"?code={code}"]
+    )
+    res = _get_session().get(url, timeout=5)
+    if res.status_code != 200:
+      return None
+    html = res.text
+    if today_str:
+      md_slash = f"{int(today_str[5:7])}/{int(today_str[8:10])}"
+      md_kanji = f"{int(today_str[5:7])}月{int(today_str[8:10])}日"
+      if (
+          (today_str not in html)
+          and (md_slash not in html)
+          and (md_kanji not in html)
+      ):
+        return None
+    mc = re.search(
+        r'<span class="kabuka">([\d,]+(?:\.\d+)?)円</span>', html
+    )
+    c_val = float(mc.group(1).replace(",", "")) if mc else None
+    mo = re.search(
+        r"<th[^>]*>始値</th>\s*<td[^>]*>([\d,]+(?:\.\d+)?)</td>", html, re.S
+    )
+    o_val = float(mo.group(1).replace(",", "")) if mo else c_val
+    if c_val and o_val:
+      return {"open": o_val, "close": c_val, "src": "株探確定"}
+  except Exception:
+    pass
+  return None
+
+
+def fetch_jp_realtime(code, today_str=None, strict_date=True):
   global _LAST_RT_ERR
   try:
-    time.sleep(0.08)
+    time.sleep(0.06)
     sl = chr(47)
     url = "".join(
         ["https:", sl, sl, "finance.", "yahoo.co.jp", sl, "quote", sl, f"{code}.T"]
     )
     res = _get_session().get(url, timeout=5)
-    if res.status_code != 200:
-      _LAST_RT_ERR = f"HTTP {res.status_code}"
-      return None
-    html = res.text
-    if today_str:
-      md_str = f"{int(today_str[5:7])}/{int(today_str[8:10])}"
-      if (today_str not in html) and (md_str not in html):
-        _LAST_RT_ERR = "本日取引なし"
-        return None
-    c_val = None
-    for pat in (
-        r'"price"\s*:\s*"?([\d,\.]+)"?',
-        r'"regularMarketPrice"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
-        r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
-    ):
-      mc = re.search(pat, html, re.S)
-      if mc:
-        c_val = float(mc.group(1).replace(",", ""))
-        break
-    o_val = None
-    for pat in (
-        r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
-        r'"regularMarketOpen"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
-    ):
-      mo = re.search(pat, html, re.S)
-      if mo:
-        o_val = float(mo.group(1).replace(",", ""))
-        break
-    if not o_val:
-      m = re.search(r">始値<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>", html, re.S)
-      if m:
-        nm = re.search(r"([\d,]+(?:\.\d+)?)", re.sub(r"<[^>]+>", " ", m.group(1)))
-        if nm:
-          o_val = float(nm.group(1).replace(",", ""))
-    if c_val and not o_val:
-      o_val = c_val
-    if c_val and o_val:
-      return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
-    _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
+    if res.status_code == 200:
+      html = res.text
+      # ザラ場中(strict_date=True)のみ日付一致を厳密チェック。引け後はYahoo表示仕様が変わるため緩和
+      date_ok = True
+      if strict_date and today_str:
+        md_str = f"{int(today_str[5:7])}/{int(today_str[8:10])}"
+        if (today_str not in html) and (md_str not in html):
+          date_ok = False
+
+      if date_ok:
+        c_val = None
+        for pat in (
+            r'"price"\s*:\s*"?([\d,\.]+)"?',
+            r'"regularMarketPrice"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
+            r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
+        ):
+          mc = re.search(pat, html, re.S)
+          if mc:
+            c_val = float(mc.group(1).replace(",", ""))
+            break
+        o_val = None
+        for pat in (
+            r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
+            r'"regularMarketOpen"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
+        ):
+          mo = re.search(pat, html, re.S)
+          if mo:
+            o_val = float(mo.group(1).replace(",", ""))
+            break
+        if not o_val:
+          m = re.search(
+              r">始値<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>", html, re.S
+          )
+          if m:
+            nm = re.search(
+                r"([\d,]+(?:\.\d+)?)", re.sub(r"<[^>]+>", " ", m.group(1))
+            )
+            if nm:
+              o_val = float(nm.group(1).replace(",", ""))
+        if c_val and o_val:
+          return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
+
+    # Yahooで取れなかった場合（引け後のHTML変化や取引なし等）は株探に自動フォールバック
+    kb = _fetch_kabutan_quote(code, today_str)
+    if kb:
+      return kb
+    _LAST_RT_ERR = "本日取引なし/取得不可"
   except Exception as e:
     _LAST_RT_ERR = str(e)
   return None
@@ -711,7 +753,6 @@ def _execute_screening(
     return
 
   t0_sec = time.time()
-  # 平日 9:00〜15:30 をザラ場中、平日 15:30以降を当日引け後、それ以外（9:00前・土日祝）を前営業日確定と判定
   is_weekday = now_jst.weekday() < 5
   is_intraday = is_weekday and (
       datetime.time(9, 0) <= now_jst.time() < datetime.time(15, 30)
@@ -733,7 +774,6 @@ def _execute_screening(
     st.error("株価データの取得に失敗しました。「🔄 再取得」をお試しください。")
     return
 
-  # 基準日(Cの日付)の決定：平日の9:00以降は常に「今日(today_str)」、それ以外は市場の最新営業日
   if is_intraday or is_today_after_close:
     ref_c_date = today_str
   else:
@@ -746,7 +786,6 @@ def _execute_screening(
   else:
     mode_label = f"🌙 時間外・直近営業日（C = {ref_c_date} 終値）"
 
-  # 平日の9:00以降は、yfinanceの反映遅延を補うためYahoo日本版から取得を有効化
   need_yahoo_fetch = uc and (is_intraday or is_today_after_close)
   only_c = uc and not (ua or ub)
   name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
@@ -792,7 +831,6 @@ def _execute_screening(
   for code, (c3, o2, c2, o1, c1, o0, c0) in parsed_map.items():
     if (ua and c3 is None) or c1 <= min_price or c1 <= 0:
       continue
-    # 深夜・休日の場合のみ、最新営業日の取引がない銘柄を事前除外
     if (
         (not is_intraday)
         and (not is_today_after_close)
@@ -833,7 +871,6 @@ def _execute_screening(
           "dir_hits": dir_hits,
       })
 
-  # ザラ場中、または「本日大引け後でyfinanceにまだ当日足が反映されていない場合」にYahoo日本版から取得
   rt_map, rt_ok, rt_ng, rt_cached = {}, 0, 0, 0
   should_scrape = need_yahoo_fetch and (use_jp_rt or not yf_has_ref_c)
   if should_scrape and candidates:
@@ -859,10 +896,15 @@ def _execute_screening(
       with ThreadPoolExecutor(max_workers=4) as ex:
         for cd, rt in zip(
             to_fetch,
-            ex.map(lambda x: fetch_jp_realtime(x, today_str), to_fetch),
+            ex.map(
+                lambda x: fetch_jp_realtime(
+                    x, today_str, strict_date=is_intraday
+                ),
+                to_fetch,
+            ),
         ):
           if rt:
-            if not is_intraday:
+            if not is_intraday and rt["src"] == "Yahoo即時":
               rt["src"] = "Yahoo確定"
             rt_map[cd] = rt
             rt_store[cd] = (time.time(), rt)
@@ -871,7 +913,6 @@ def _execute_screening(
             rt_ng += 1
       stxt.empty()
 
-  # フォールバック（1d取得）
   failed_codes = [
       it["code"]
       for it in candidates
