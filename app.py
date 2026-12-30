@@ -1,5 +1,7 @@
 import datetime
 import glob
+import json
+import os
 import re
 import threading
 import time
@@ -48,6 +50,7 @@ div[class*='st-key-preset_'] button{min-height:28px;height:28px;padding:0 10px;f
 
 _THREAD_LOCAL = threading.local()
 _LAST_RT_ERR = ""
+_PRESET_FILE = "presets.json"
 
 BUILTIN_PRESETS = {
     "デフォルト": {
@@ -73,6 +76,26 @@ BUILTIN_PRESETS = {
 }
 
 
+def _read_presets_file():
+    if os.path.exists(_PRESET_FILE):
+        try:
+            with open(_PRESET_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _write_presets_file(slots):
+    try:
+        with open(_PRESET_FILE, "w", encoding="utf-8") as f:
+            json.dump(slots, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        st.error(f"プリセット保存エラー: {e}")
+
+
 def _apply_preset_dict(pdata):
     for k in ("a", "b", "c"):
         g = pdata[k]
@@ -84,28 +107,26 @@ def _apply_preset_dict(pdata):
         st.session_state[f"{k}_g2"] = float(g["g2"])
 
 
-def _capture_current_preset():
-    out = {}
-    for k in ("a", "b", "c"):
-        out[k] = {
+def _save_user_preset(slot_idx):
+    slots = st.session_state.setdefault("user_presets", _read_presets_file())
+    slots[str(slot_idx)] = {
+        k: {
             "use": st.session_state.get(f"use_{k}", True),
             "chk": [st.session_state.get(f"{k}_c{i}", False) for i in range(5)],
             "val": [st.session_state.get(f"{k}_v{i}", 5.0) for i in range(4)],
             "g2": st.session_state.get(f"{k}_g2", 10.0),
         }
-    return out
-
-
-def _save_user_preset(slot_idx):
-    slots = st.session_state.setdefault("user_presets", {})
-    slots[slot_idx] = _capture_current_preset()
-    st.toast(f"現在の条件を「マイプリセット {slot_idx}」に保存しました")
+        for k in ("a", "b", "c")
+    }
+    _write_presets_file(slots)
+    st.toast(f"「マイプリセット {slot_idx}」をファイルに永続保存しました")
 
 
 def _load_user_preset(slot_idx):
-    slots = st.session_state.get("user_presets", {})
-    if slot_idx in slots:
-        _apply_preset_dict(slots[slot_idx])
+    slots = st.session_state.setdefault("user_presets", _read_presets_file())
+    pdata = slots.get(str(slot_idx))
+    if pdata:
+        _apply_preset_dict(pdata)
         st.toast(f"「マイプリセット {slot_idx}」を読み込みました")
 
 
@@ -123,7 +144,7 @@ def _get_session():
     return sess
 
 
-@st.cache_data
+@st.cache_data(persist="disk", show_spinner=False)
 def get_jpx_tickers():
     files = sorted(glob.glob("*.xls*") + glob.glob("*.csv"))
     if not files:
@@ -136,12 +157,10 @@ def get_jpx_tickers():
             df = pd.read_csv(f) if f.endswith(".csv") else pd.read_excel(f, engine=eng)
             df.columns = df.columns.astype(str).str.strip()
             if all(c in df.columns for c in cols):
-                s = df["コード"].astype(str).str.strip()
-                df["コード"] = s.str.replace(r"\.0$", "", regex=True)
+                df["コード"] = df["コード"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
                 m = "市場・商品区分"
                 df = df[df[m].str.contains("プライム|スタンダード|グロース", na=False)]
-                ng = "ETF|ETN|REIT|インフラ|出資証券|TOKYO PRO"
-                df = df[~df[m].str.contains(ng, na=False)]
+                df = df[~df[m].str.contains("ETF|ETN|REIT|インフラ|出資証券|TOKYO PRO", na=False)]
                 return df[cols].dropna(subset=["コード"]).drop_duplicates(subset=["コード"])
         except Exception:
             continue
@@ -151,20 +170,16 @@ def get_jpx_tickers():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_auto_tob_exclusions(day_str):
-    """現在実施中のTOB・MBO対象銘柄のみ事前除外（買い手企業や単なる子会社再編の誤除外を防止）"""
-    excluded = set()
-    details = {}
+    excluded, details = set(), {}
     sess = _get_session()
     tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|スクイーズアウト)")
     sl = chr(47)
 
     try:
-        u1 = "".join(["https:", sl, sl, "tob-memo", ".com"])
-        r = sess.get(u1, timeout=5)
+        r = sess.get("".join(["https:", sl, sl, "tob-memo", ".com"]), timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
-            sec = r.text.split("TOB案件一覧を見る")[0]
-            for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", sec):
+            for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", r.text.split("TOB案件一覧を見る")[0]):
                 c = m.group(1)
                 excluded.add(c)
                 details[c] = "TOB進行中(TOBメモ)"
@@ -172,18 +187,16 @@ def get_auto_tob_exclusions(day_str):
         pass
 
     try:
-        u2 = "".join(["https:", sl, sl, "maonline", ".jp", sl, "tob_list"])
-        r = sess.get(u2, timeout=5)
+        r = sess.get("".join(["https:", sl, sl, "maonline", ".jp", sl, "tob_list"]), timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
-            rows = re.findall(r"<tr[^>]*>(.*?)</tr>", r.text, re.S)
-            for row in rows:
+            for row in re.findall(r"<tr[^>]*>(.*?)</tr>", r.text, re.S):
                 if any(k in row for k in ("買付中", "予定", "実施中")):
                     codes_in_row = re.findall(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", row)
                     if codes_in_row:
-                        target_c = codes_in_row[-1]
-                        excluded.add(target_c)
-                        details[target_c] = "TOB進行中(MAonline)"
+                        tc = codes_in_row[-1]
+                        excluded.add(tc)
+                        details[tc] = "TOB進行中(MAonline)"
     except Exception:
         pass
 
@@ -192,10 +205,8 @@ def get_auto_tob_exclusions(day_str):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
         for page in range(1, 5):
             try:
-                u3 = "".join(
-                    ["https:", sl, sl, "kabutan", ".jp", sl, "disclosures", sl, f"?date={dt_str}&page={page}"]
-                )
-                r = sess.get(u3, timeout=4)
+                u = "".join(["https:", sl, sl, "kabutan", ".jp", sl, "disclosures", sl, f"?date={dt_str}&page={page}"])
+                r = sess.get(u, timeout=4)
                 if r.status_code != 200:
                     break
                 html = r.text
@@ -206,8 +217,7 @@ def get_auto_tob_exclusions(day_str):
                     if cm:
                         found_row = True
                         code = cm.group(1)
-                        plain = re.sub(r"<[^>]+>", " ", row)
-                        if tob_kw.search(plain):
+                        if tob_kw.search(re.sub(r"<[^>]+>", " ", row)):
                             excluded.add(code)
                             details[code] = f"適時開示({dt_str[4:6]}/{dt_str[6:]})"
                 if not found_row or "次のページ" not in html:
@@ -230,19 +240,7 @@ def get_price_limit(p):
     return next((lim for price, lim in table if p < price), 10000000)
 
 
-def _extract_yahoo_field(html, label):
-    pat = rf">{label}<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>"
-    m = re.search(pat, html, re.S)
-    if m:
-        plain = re.sub(r"<[^>]+>", " ", m.group(1))
-        nm = re.search(r"([\d,]+(?:\.\d+)?)", plain)
-        if nm:
-            return float(nm.group(1).replace(",", ""))
-    return None
-
-
 def fetch_jp_realtime(code, today_str=None):
-    """Yahoo!ファイナンスから即時株価を取得（特別気配・S高張り付き未寄付きも救済）"""
     global _LAST_RT_ERR
     try:
         time.sleep(0.08)
@@ -261,33 +259,36 @@ def fetch_jp_realtime(code, today_str=None):
                 return None
 
         c_val = None
-        for pat in [
+        for pat in (
             r'"price"\s*:\s*"?([\d,\.]+)"?',
             r'"regularMarketPrice"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
             r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
-        ]:
+        ):
             mc = re.search(pat, html, re.S)
             if mc:
                 c_val = float(mc.group(1).replace(",", ""))
                 break
 
         o_val = None
-        for pat in [
+        for pat in (
             r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
             r'"regularMarketOpen"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
-        ]:
+        ):
             mo = re.search(pat, html, re.S)
             if mo:
                 o_val = float(mo.group(1).replace(",", ""))
                 break
         if not o_val:
-            o_val = _extract_yahoo_field(html, "始値")
+            m = re.search(r">始値<.*?</(?:dt|th)>\s*<dd[^>]*>(.*?)</dd>", html, re.S)
+            if m:
+                nm = re.search(r"([\d,]+(?:\.\d+)?)", re.sub(r"<[^>]+>", " ", m.group(1)))
+                if nm:
+                    o_val = float(nm.group(1).replace(",", ""))
 
         if c_val and not o_val:
             o_val = c_val
-
         if c_val and o_val:
-            return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": False}
+            return {"open": o_val, "close": c_val, "src": "Yahoo即時"}
         _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
     except Exception as e:
         _LAST_RT_ERR = str(e)
@@ -304,20 +305,15 @@ def _set_group_checks(key, state):
 
 
 def _step_value(state_key, delta):
-    default_v = (
-        10.0
-        if (state_key.endswith("_v0") or state_key.endswith("_v2") or state_key.endswith("_g2"))
-        else 5.0
-    )
-    cur = st.session_state.get(state_key, default_v)
-    st.session_state[state_key] = _clamp_pct(cur + delta)
+    dv = 10.0 if state_key.endswith(("_v0", "_v2", "_g2")) else 5.0
+    st.session_state[state_key] = _clamp_pct(st.session_state.get(state_key, dv) + delta)
 
 
 def _step_group_values(key, delta):
     for i in range(4):
         sk = f"{key}_v{i}"
-        default_v = 10.0 if i in (0, 2) else 5.0
-        st.session_state[sk] = _clamp_pct(st.session_state.get(sk, default_v) + delta)
+        dv = 10.0 if i in (0, 2) else 5.0
+        st.session_state[sk] = _clamp_pct(st.session_state.get(sk, dv) + delta)
 
 
 def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
@@ -327,131 +323,44 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         ("③逆%→寄比%", dvals[2]),
         (f"④逆&{prev_lbl}比(±％)", dvals[3]),
     ]
-    if f"use_{key}" not in st.session_state:
-        st.session_state[f"use_{key}"] = use_default
+    st.session_state.setdefault(f"use_{key}", use_default)
     for idx in range(4):
-        if f"{key}_c{idx}" not in st.session_state:
-            st.session_state[f"{key}_c{idx}"] = defaults[idx]
-        if f"{key}_v{idx}" not in st.session_state:
-            st.session_state[f"{key}_v{idx}"] = dvals[idx]
-    if f"{key}_g2" not in st.session_state:
-        st.session_state[f"{key}_g2"] = 10.0
-    if f"{key}_c4" not in st.session_state:
-        st.session_state[f"{key}_c4"] = defaults[4]
+        st.session_state.setdefault(f"{key}_c{idx}", defaults[idx])
+        st.session_state.setdefault(f"{key}_v{idx}", dvals[idx])
+    st.session_state.setdefault(f"{key}_g2", 10.0)
+    st.session_state.setdefault(f"{key}_c4", defaults[4])
 
     with col, st.container(border=True, key=f"grp_{key}"):
         with st.container(horizontal=True, vertical_alignment="center"):
             use = st.checkbox(title, key=f"use_{key}")
-            st.button(
-                "全ON",
-                key=f"{key}_all_on",
-                on_click=_set_group_checks,
-                args=(key, True),
-                disabled=not use,
-            )
-            st.button(
-                "全OFF",
-                key=f"{key}_all_off",
-                on_click=_set_group_checks,
-                args=(key, False),
-                disabled=not use,
-            )
-            st.button(
-                "−1%",
-                key=f"{key}_bulk_dec",
-                on_click=_step_group_values,
-                args=(key, -1.0),
-                disabled=not use,
-            )
-            st.button(
-                "＋1%",
-                key=f"{key}_bulk_inc",
-                on_click=_step_group_values,
-                args=(key, 1.0),
-                disabled=not use,
-            )
+            st.button("全ON", key=f"{key}_all_on", on_click=_set_group_checks, args=(key, True), disabled=not use)
+            st.button("全OFF", key=f"{key}_all_off", on_click=_set_group_checks, args=(key, False), disabled=not use)
+            st.button("−1%", key=f"{key}_bulk_dec", on_click=_step_group_values, args=(key, -1.0), disabled=not use)
+            st.button("＋1%", key=f"{key}_bulk_inc", on_click=_step_group_values, args=(key, 1.0), disabled=not use)
 
         chks, vals = [], []
         for idx, (lbl, _) in enumerate(rows):
             vkey = f"{key}_v{idx}"
-            with st.container(
-                horizontal=True,
-                vertical_alignment="center",
-                horizontal_alignment="distribute",
-            ):
-                c = st.checkbox(lbl, key=f"{key}_c{idx}", disabled=not use)
-                chks.append(c)
-                with st.container(
-                    horizontal=True,
-                    vertical_alignment="center",
-                    key=f"step_{key}_{idx}",
-                ):
+            with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+                chks.append(st.checkbox(lbl, key=f"{key}_c{idx}", disabled=not use))
+                with st.container(horizontal=True, vertical_alignment="center", key=f"step_{key}_{idx}"):
                     if idx == 2:
                         gkey = f"{key}_g2"
-                        st.button(
-                            "−",
-                            key=f"{key}_gdec_2",
-                            on_click=_step_value,
-                            args=(gkey, -1.0),
-                            disabled=not use,
-                        )
-                        st.number_input(
-                            gkey,
-                            min_value=0.1,
-                            max_value=99.0,
-                            step=1.0,
-                            format="%g",
-                            key=gkey,
-                            disabled=not use,
-                            label_visibility="collapsed",
-                            width=34,
-                        )
-                        st.button(
-                            "＋",
-                            key=f"{key}_ginc_2",
-                            on_click=_step_value,
-                            args=(gkey, 1.0),
-                            disabled=not use,
-                        )
-                        st.markdown(
-                            "<span style='margin:0 3px;font-size:12px;'>→</span>",
-                            unsafe_allow_html=True,
-                        )
-                    st.button(
-                        "−",
-                        key=f"{key}_dec_{idx}",
-                        on_click=_step_value,
-                        args=(vkey, -1.0),
-                        disabled=not use,
-                    )
-                    v = st.number_input(
-                        vkey,
-                        min_value=0.1,
-                        max_value=99.0,
-                        step=1.0,
-                        format="%g",
-                        key=vkey,
-                        disabled=not use,
-                        label_visibility="collapsed",
-                        width=34,
-                    )
-                    vals.append(v)
-                    st.button(
-                        "＋",
-                        key=f"{key}_inc_{idx}",
-                        on_click=_step_value,
-                        args=(vkey, 1.0),
-                        disabled=not use,
-                    )
+                        st.button("−", key=f"{key}_gdec_2", on_click=_step_value, args=(gkey, -1.0), disabled=not use)
+                        st.number_input(gkey, 0.1, 99.0, step=1.0, format="%g", key=gkey, disabled=not use, label_visibility="collapsed", width=34)
+                        st.button("＋", key=f"{key}_ginc_2", on_click=_step_value, args=(gkey, 1.0), disabled=not use)
+                        st.markdown("<span style='margin:0 3px;font-size:12px;'>→</span>", unsafe_allow_html=True)
+                    st.button("−", key=f"{key}_dec_{idx}", on_click=_step_value, args=(vkey, -1.0), disabled=not use)
+                    vals.append(st.number_input(vkey, 0.1, 99.0, step=1.0, format="%g", key=vkey, disabled=not use, label_visibility="collapsed", width=34))
+                    st.button("＋", key=f"{key}_inc_{idx}", on_click=_step_value, args=(vkey, 1.0), disabled=not use)
 
-        c4 = st.checkbox("⑤S高/S安", key=f"{key}_c4", disabled=not use)
-        chks.append(c4)
+        chks.append(st.checkbox("⑤S高/S安", key=f"{key}_c4", disabled=not use))
         return {"use": use, "chk": chks, "val": vals, "g2": st.session_state[f"{key}_g2"]}
 
 
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
-    if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
+    if not cfg["use"] or not any(cfg["chk"]):
         return True, []
     if prev_c is None or op is None or cl is None or prev_c <= 0 or op <= 0:
         return False, []
@@ -464,39 +373,37 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     sgn = "+" if is_up else "-"
     conds, labels = [], []
     if is_up:
-        g_txt, r_txt, s_txt = "GU/同", "GD", f"{tag}S高"
         if f1:
             conds.append(r_prev >= p1 / 100.0)
             labels.append(f"①{prev_lbl}比({sgn}{p1:g}%)")
         if f2:
             conds.append((op >= prev_c) and (r_open >= p2 / 100.0))
-            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
+            labels.append(f"②GU/同寄比({sgn}{p2:g}%)")
         if f3:
             conds.append((r_gap <= -gap_th) and (r_open >= p3 / 100.0))
-            labels.append(f"③{r_txt}{g2:g}%寄比({sgn}{p3:g}%)")
+            labels.append(f"③GD{g2:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op < prev_c) and (r_prev >= p4 / 100.0))
-            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+            labels.append(f"④GD{prev_lbl}比({sgn}{p4:g}%)")
         if f5:
             conds.append(cl >= (prev_c + get_price_limit(prev_c) - 0.01))
-            labels.append(f"⑤{s_txt}")
+            labels.append(f"⑤{tag}S高")
     else:
-        g_txt, r_txt, s_txt = "GD/同", "GU", f"{tag}S安"
         if f1:
             conds.append(r_prev <= -p1 / 100.0)
             labels.append(f"①{prev_lbl}比({sgn}{p1:g}%)")
         if f2:
             conds.append((op <= prev_c) and (r_open <= -p2 / 100.0))
-            labels.append(f"②{g_txt}寄比({sgn}{p2:g}%)")
+            labels.append(f"②GD/同寄比({sgn}{p2:g}%)")
         if f3:
             conds.append((r_gap >= gap_th) and (r_open <= -p3 / 100.0))
-            labels.append(f"③{r_txt}{g2:g}%寄比({sgn}{p3:g}%)")
+            labels.append(f"③GU{g2:g}%寄比({sgn}{p3:g}%)")
         if f4:
             conds.append((op > prev_c) and (r_prev <= -p4 / 100.0))
-            labels.append(f"④{r_txt}{prev_lbl}比({sgn}{p4:g}%)")
+            labels.append(f"④GU{prev_lbl}比({sgn}{p4:g}%)")
         if f5:
             conds.append(cl <= (prev_c - get_price_limit(prev_c) + 0.01))
-            labels.append(f"⑤{s_txt}")
+            labels.append(f"⑤{tag}S安")
     matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
 
@@ -504,14 +411,7 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
 def _download_chunk(bcodes, period_str="10d"):
     tks = [f"{c}.T" for c in bcodes]
     try:
-        d_day = yf.download(
-            tks,
-            period=period_str,
-            interval="1d",
-            group_by="ticker",
-            progress=False,
-            threads=False,
-        )
+        d_day = yf.download(tks, period=period_str, interval="1d", group_by="ticker", progress=False, threads=False)
     except Exception:
         return {}
     if d_day is None or d_day.empty:
@@ -525,224 +425,85 @@ def _download_chunk(bcodes, period_str="10d"):
             if multi_day and ts not in top_cols:
                 continue
             df = (d_day[ts] if multi_day else d_day)[["Open", "Close"]].dropna(subset=["Close"])
-            if df.empty:
-                continue
-            out[code] = (
-                df.index.strftime("%Y-%m-%d").tolist(),
-                df["Open"].to_numpy(dtype=float),
-                df["Close"].to_numpy(dtype=float),
-            )
+            if not df.empty:
+                out[code] = (
+                    df.index.strftime("%Y-%m-%d").tolist(),
+                    df["Open"].to_numpy(dtype=float),
+                    df["Close"].to_numpy(dtype=float),
+                )
         except Exception:
             continue
     return out
 
 
-@st.cache_data(persist="disk", show_spinner=False)
-def get_fixed_history(day_str, market_kw, codes_tuple):
+def _fetch_yf_parallel(codes_tuple, period_str, msg_prefix):
     codes = list(codes_tuple)
-    bsz = 1000
-    chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
+    chunks = [codes[i : i + 1000] for i in range(0, len(codes), 1000)]
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
     with ThreadPoolExecutor(max_workers=4) as ex:
-        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "10d"), chunks), start=1):
+        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, period_str), chunks), start=1):
             raw.update(part)
-            stxt.text(f"📦 初回のみ過去確定足(3日前〜前日)を取得中... ({idx}/{len(chunks)})")
+            stxt.text(f"{msg_prefix} ({idx}/{len(chunks)})")
             pbar.progress(idx / len(chunks))
     pbar.empty()
     stxt.empty()
+    return raw
+
+
+@st.cache_data(persist="disk", show_spinner=False)
+def get_fixed_history(day_str, market_kw, codes_tuple):
+    raw = _fetch_yf_parallel(codes_tuple, "10d", "📦 初回のみ過去確定足(3日前〜前日)を取得中...")
     fixed = {}
     for code, (dates, ops, cls) in raw.items():
         if dates[-1] >= day_str:
             dates, ops, cls = dates[:-1], ops[:-1], cls[:-1]
         if len(cls) >= 3:
-            fixed[code] = (
-                float(cls[-3]),
-                float(ops[-2]),
-                float(cls[-2]),
-                float(ops[-1]),
-                float(cls[-1]),
-            )
+            fixed[code] = (float(cls[-3]), float(ops[-2]), float(cls[-2]), float(ops[-1]), float(cls[-1]))
         elif len(cls) == 2:
-            fixed[code] = (
-                None,
-                float(ops[-2]),
-                float(cls[-2]),
-                float(ops[-1]),
-                float(cls[-1]),
-            )
+            fixed[code] = (None, float(ops[-2]), float(cls[-2]), float(ops[-1]), float(cls[-1]))
     return fixed
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def get_today_quotes(day_str, market_kw, codes_tuple):
-    codes = list(codes_tuple)
-    bsz = 1000
-    chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
-    pbar, stxt = st.progress(0), st.empty()
-    raw = {}
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        for idx, part in enumerate(ex.map(lambda c: _download_chunk(c, "1d"), chunks), start=1):
-            raw.update(part)
-            stxt.text(f"⚡ 当日足(1日分のみ)を取得中... ({idx}/{len(chunks)})")
-            pbar.progress(idx / len(chunks))
-    pbar.empty()
-    stxt.empty()
-    today_map = {}
-    for code, (dates, ops, cls) in raw.items():
-        if dates[-1] >= day_str:
-            today_map[code] = (float(ops[-1]), float(cls[-1]))
-    return today_map
+    raw = _fetch_yf_parallel(codes_tuple, "1d", "⚡ 当日足(1日分のみ)を取得中...")
+    return {
+        code: (float(ops[-1]), float(cls[-1]))
+        for code, (dates, ops, cls) in raw.items()
+        if dates[-1] >= day_str
+    }
 
 
-jpx_df = get_jpx_tickers()
-jst = datetime.timezone(datetime.timedelta(hours=9))
-now_jst = datetime.datetime.now(jst)
-today_str = now_jst.date().strftime("%Y-%m-%d")
-
-with st.expander("⚙️ 条件・設定", expanded=True):
-    c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
-    markets = [
-        "東証全株式（プライム・スタンダード・グロース）",
-        "プライムのみ",
-        "スタンダードのみ",
-        "グロースのみ",
-    ]
-    market_opt = c1_ui.selectbox("対象市場", markets)
-    modes = ["🔴 2段階（Yahoo即時）", "⚡ 一括（日足キャッシュ）"]
-    rt_mode = c2_ui.selectbox("取得方式", modes)
-    min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
-    with c4_ui:
-        st.write("")
-        if st.button("🔄 再取得"):
-            get_fixed_history.clear()
-            get_today_quotes.clear()
-            get_auto_tob_exclusions.clear()
-            st.session_state.pop("rt_cache", None)
-            st.toast("確定足・当日足・即時・TOB除外キャッシュをクリアしました")
-
-    t1_ui, t2_ui = st.columns([1.3, 2.4])
-    auto_exclude_tob = t1_ui.checkbox(
-        "🛡️ TOB/MBO銘柄を事前除外（監理・整理は残す）",
-        value=True,
-        help="TOB進行中リスト・直近の適時開示から公開買付(TOB)・MBOの被買収銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
-    )
-    manual_exclude_str = t2_ui.text_input(
-        "手動除外コード（カンマ・スペース区切り）",
-        value="",
-        placeholder="例: 7203, 9984（個別に弾きたいコードがあれば入力）",
-    )
-
-    # --- 検索プリセットバー（内蔵4種＋マイプリセット3枠） ---
-    with st.container(horizontal=True, vertical_alignment="center", key="preset_bar"):
-        st.markdown("**📌 プリセット:**")
-        for pname, pdata in BUILTIN_PRESETS.items():
-            st.button(
-                pname,
-                key=f"preset_bi_{pname}",
-                on_click=_apply_preset_dict,
-                args=(pdata,),
-            )
-        st.markdown("｜")
-        user_slots = st.session_state.get("user_presets", {})
-        for s_idx in (1, 2, 3):
-            has_saved = s_idx in user_slots
-            st.button(
-                f"📂 読込{s_idx}" + ("●" if has_saved else ""),
-                key=f"preset_uload_{s_idx}",
-                on_click=_load_user_preset,
-                args=(s_idx,),
-                disabled=not has_saved,
-                help=f"マイプリセット{s_idx}を呼び出します",
-            )
-            st.button(
-                f"💾 保存{s_idx}",
-                key=f"preset_usave_{s_idx}",
-                on_click=_save_user_preset,
-                args=(s_idx,),
-                help=f"現在のA・B・Cの条件を枠{s_idx}に記憶します",
-            )
-
-    use_jp_rt = "2段階" in rt_mode
-    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
-
-    ga, gb, gc = st.columns(3)
-    chks_a = [True, True, True, True, True]
-    chks_bc = [False, True, True, True, False]
-    d_all = [10.0, 5.0, 10.0, 5.0]
-    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, chks_a, d_all)
-    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, chks_bc, d_all)
-    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, chks_bc, d_all)
-
-auto_excl_set, auto_excl_details = (
-    get_auto_tob_exclusions(today_str) if auto_exclude_tob else (set(), {})
-)
-manual_excl_set = {
-    c.strip().upper() for c in re.split(r"[,\s、]+", manual_exclude_str) if c.strip()
-}
-all_excl_set = auto_excl_set | manual_excl_set
-
-target_df = pd.DataFrame()
-kw = ""
-excluded_hit_count = 0
-if not jpx_df.empty:
-    m_keys = ["プライム", "スタンダード", "グロース"]
-    kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
-    sub_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
-    if all_excl_set:
-        is_excl = sub_df["コード"].isin(all_excl_set)
-        excluded_hit_count = int(is_excl.sum())
-        target_df = sub_df[~is_excl]
+def _render_result_table(title, df, csv_name):
+    st.subheader(f"{title} — {len(df)}件")
+    if not df.empty:
+        st.dataframe(df, width="stretch", hide_index=True, height=(len(df) + 1) * 35 + 18)
+        st.download_button(f"📥 {title.split()[1]}CSV", df.to_csv(index=False).encode("utf-8-sig"), csv_name, "text/csv")
     else:
-        target_df = sub_df
+        st.caption("該当なし")
 
-excl_caption = (
-    f" ｜ 事前除外: {excluded_hit_count}銘柄（TOB/MBO検知:{len(auto_excl_set)} / 手動:{len(manual_excl_set)}）"
-    if (auto_exclude_tob or manual_excl_set)
-    else ""
-)
-st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）{excl_caption}")
 
-if auto_exclude_tob and excluded_hit_count > 0:
-    with st.expander(f"🛡️ 事前除外されたTOB/MBO銘柄を確認（{excluded_hit_count}件）", expanded=False):
-        excl_rows = jpx_df[jpx_df["コード"].isin(all_excl_set)].copy()
-        excl_rows["除外理由"] = excl_rows["コード"].map(
-            lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/MBO")
-        )
-        st.dataframe(excl_rows, width="stretch", hide_index=True)
-
-if st.button("🚀 スクリーニング開始", type="primary", width="stretch"):
+def _execute_screening(target_df, kw, min_price, use_jp_rt, cfg_a, cfg_b, cfg_c, today_str, now_jst):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
-        st.stop()
-    ua = cfg_a["use"] and any(cfg_a["chk"])
-    ub = cfg_b["use"] and any(cfg_b["chk"])
-    uc = cfg_c["use"] and any(cfg_c["chk"])
+        return
+    ua, ub, uc = (cfg["use"] and any(cfg["chk"]) for cfg in (cfg_a, cfg_b, cfg_c))
     if not (ua or ub or uc):
         st.warning("条件を1つ以上チェックしてください。")
-        st.stop()
+        return
 
     t0_sec = time.time()
     is_closed_time = (now_jst.weekday() >= 5) or (now_jst.hour < 9)
     if is_closed_time and uc:
-        st.warning(
-            "⚠️ 休場日または開場前（9:00前）のため、当日(C)のデータはまだ存在しません。"
-            "休場日に分析する場合は「🇨(当日)」のチェックを外して実行してください。"
-        )
+        st.warning("⚠️ 休場日または開場前（9:00前）のため、当日(C)のデータはまだ存在しません。「🇨(当日)」のチェックを外して実行してください。")
 
-    only_c = uc and (not ua) and (not ub)
     target_codes = tuple(target_df["コード"].tolist())
     fixed_map = get_fixed_history(today_str, kw, target_codes)
-    today_map = {}
-    if uc and (not is_closed_time):
-        today_map = get_today_quotes(today_str, kw, target_codes)
+    today_map = get_today_quotes(today_str, kw, target_codes) if (uc and not is_closed_time) else {}
     yf_has_today = len(today_map) > 0
-    direct_to_kabutan = uc and use_jp_rt and (not is_closed_time) and ((not only_c) or (not yf_has_today))
-
-    if only_c and use_jp_rt and yf_has_today:
-        st.info("ℹ️ 当日(C)のみ有効のため、当日足(1d)キャッシュで高速スキャンします。")
-    elif only_c and use_jp_rt and (not yf_has_today) and (not is_closed_time):
-        st.info("ℹ️ yfinanceに当日足が未反映のため、Yahoo即時データから直接取得します。")
+    only_c = uc and not (ua or ub)
+    run_yahoo_rt = uc and use_jp_rt and (not is_closed_time)
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
     candidates = []
@@ -751,52 +512,30 @@ if st.button("🚀 スクリーニング開始", type="primary", width="stretch"
         if hist is None:
             continue
         c3, o2, c2, o1, c1 = hist
-        if ua and c3 is None:
+        if (ua and c3 is None) or c1 <= min_price or c1 <= 0:
             continue
-        if c1 <= min_price or c1 <= 0:
-            continue
-        td = today_map.get(code)
-        has_today = td is not None
-        o0, c0 = td if has_today else (None, None)
+        o0, c0 = today_map.get(code, (None, None))
         dir_hits = {}
         for is_up in (True, False):
-            ok_a, ma = (
-                eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前") if ua else (True, [])
-            )
-            ok_b, mb = (
-                eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前") if ub else (True, [])
-            )
+            ok_a, ma = eval_group(cfg_a, c3, o2, c2, is_up, "2日前", "3日前") if ua else (True, [])
+            ok_b, mb = eval_group(cfg_b, c2, o1, c1, is_up, "1日前", "2日前") if ub else (True, [])
             if not (ok_a and ok_b):
                 continue
-            if only_c and yf_has_today:
-                if not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
-                    continue
+            if only_c and yf_has_today and not eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日")[0]:
+                continue
             dir_hits[is_up] = (ma, mb)
-        if not dir_hits:
-            continue
-        candidates.append(
-            {
-                "code": code,
-                "c3": c3,
-                "c2": c2,
-                "c1": c1,
-                "o0": o0,
-                "c0": c0,
-                "has_today": has_today,
-                "dir_hits": dir_hits,
-            }
-        )
+        if dir_hits:
+            candidates.append({"code": code, "c3": c3, "c2": c2, "c1": c1, "o0": o0, "c0": c0, "dir_hits": dir_hits})
 
-    rt_map = {}
-    rt_ok, rt_ng, rt_cached = 0, 0, 0
-    if direct_to_kabutan and candidates:
+    rt_map, rt_ok, rt_ng, rt_cached = {}, 0, 0, 0
+    if run_yahoo_rt and candidates:
         rt_store = st.session_state.setdefault("rt_cache", {})
         now_ts = time.time()
         to_fetch = []
         for c in candidates:
             cd = c["code"]
             hit = rt_store.get(cd)
-            if hit and (now_ts - hit[0]) < 60:
+            if hit and (now_ts - hit[0]) < 55:
                 rt_map[cd] = hit[1]
                 rt_cached += 1
             else:
@@ -814,36 +553,26 @@ if st.button("🚀 スクリーニング開始", type="primary", width="stretch"
                         rt_ng += 1
             stxt.empty()
 
-    failed_codes = [
-        it["code"] for it in candidates if direct_to_kabutan and it["code"] not in rt_map
-    ]
-    if uc and failed_codes and (not is_closed_time):
+    failed_codes = [it["code"] for it in candidates if run_yahoo_rt and it["code"] not in rt_map]
+    if uc and failed_codes and not is_closed_time:
         fallback_raw = _download_chunk(failed_codes, "1d")
         for it in candidates:
             cd = it["code"]
-            if cd in fallback_raw:
-                dates, ops, cls = fallback_raw[cd]
-                if dates[-1] >= today_str:
-                    it["o0"], it["c0"] = float(ops[-1]), float(cls[-1])
-                    it["has_today"] = True
+            if cd in fallback_raw and fallback_raw[cd][0][-1] >= today_str:
+                it["o0"], it["c0"] = float(fallback_raw[cd][1][-1]), float(fallback_raw[cd][2][-1])
 
     up_hits, dn_hits = [], []
     for it in candidates:
         code = it["code"]
-        o0, c0 = it["o0"], it["c0"]
-        has_today, src_tag = it["has_today"], "20分遅"
+        o0, c0, src_tag = it["o0"], it["c0"], "20分遅"
         if code in rt_map:
-            rt = rt_map[code]
-            if auto_exclude_tob and rt.get("is_tob"):
-                continue
-            o0, c0, src_tag, has_today = rt["open"], rt["close"], rt["src"], True
-        if uc and ((not has_today) or (c0 is not None and c0 <= min_price)):
+            o0, c0, src_tag = rt_map[code]["open"], rt_map[code]["close"], rt_map[code]["src"]
+        has_today = (o0 is not None) and (c0 is not None)
+        if uc and (not has_today or c0 <= min_price):
             continue
         c3, c2, c1 = it["c3"], it["c2"], it["c1"]
         for is_up, (ma, mb) in it["dir_hits"].items():
-            ok_c, mc = (
-                eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日") if uc else (True, [])
-            )
+            ok_c, mc = eval_group(cfg_c, c1, o0, c0, is_up, "当日", "前日") if uc else (True, [])
             if not ok_c:
                 continue
             row = {
@@ -857,11 +586,9 @@ if st.button("🚀 スクリーニング開始", type="primary", width="stretch"
             if (ua or ub) and c2:
                 row["1日前比(%)"] = round((c1 - c2) / c2 * 100, 2)
             if uc:
-                row["現在値"] = round(c0, 1) if c0 is not None else None
-                row["当日比(%)"] = round((c0 - c1) / c1 * 100, 2) if c0 is not None else None
-                row["当日寄比(%)"] = (
-                    round((c0 - o0) / o0 * 100, 2) if (c0 is not None and o0) else None
-                )
+                row["現在値"] = round(c0, 1)
+                row["当日比(%)"] = round((c0 - c1) / c1 * 100, 2)
+                row["当日寄比(%)"] = round((c0 - o0) / o0 * 100, 2)
             if ua:
                 row["合致A"] = ", ".join(ma)
             if ub:
@@ -873,46 +600,133 @@ if st.button("🚀 スクリーニング開始", type="primary", width="stretch"
     sort_col = "当日比(%)" if uc else ("1日前比(%)" if ub else "2日前比(%)")
     st.session_state["elapsed"] = time.time() - t0_sec
     st.session_state["cand_count"] = len(candidates)
-    st.session_state["rt_stats"] = (direct_to_kabutan, rt_ok, rt_ng, rt_cached, _LAST_RT_ERR)
-    st.session_state["up_df"] = (
-        pd.DataFrame(up_hits).sort_values(by=sort_col, ascending=False)
-        if up_hits
-        else pd.DataFrame()
-    )
-    st.session_state["dn_df"] = (
-        pd.DataFrame(dn_hits).sort_values(by=sort_col, ascending=True)
-        if dn_hits
-        else pd.DataFrame()
-    )
+    st.session_state["rt_stats"] = (run_yahoo_rt, rt_ok, rt_ng, rt_cached, _LAST_RT_ERR)
+    st.session_state["last_run_time"] = now_jst.strftime("%H:%M:%S")
+    st.session_state["up_df"] = pd.DataFrame(up_hits).sort_values(by=sort_col, ascending=False) if up_hits else pd.DataFrame()
+    st.session_state["dn_df"] = pd.DataFrame(dn_hits).sort_values(by=sort_col, ascending=True) if dn_hits else pd.DataFrame()
 
-if "up_df" in st.session_state:
-    el = st.session_state.get("elapsed", 0)
-    cc = st.session_state.get("cand_count", 0)
-    stats = st.session_state.get("rt_stats", (False, 0, 0, 0, ""))
-    ran_rt, ok_n, ng_n, ch_n = stats[:4]
-    err_msg = stats[4] if len(stats) > 4 else ""
-    rt_txt = f" / 即時 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
-    if ran_rt and ng_n > 0 and err_msg:
-        rt_txt += f" [{err_msg}]"
-    up_df = st.session_state["up_df"]
-    dn_df = st.session_state["dn_df"]
-    st.success(
-        f"完了（{el:.1f}秒 / 候補:{cc}{rt_txt}） "
-        f"**上昇 {len(up_df)}件 / 下落 {len(dn_df)}件**"
+
+st.session_state.setdefault("user_presets", _read_presets_file())
+jpx_df = get_jpx_tickers()
+jst = datetime.timezone(datetime.timedelta(hours=9))
+now_jst = datetime.datetime.now(jst)
+today_str = now_jst.date().strftime("%Y-%m-%d")
+
+with st.expander("⚙️ 条件・設定", expanded=True):
+    c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
+    market_opt = c1_ui.selectbox(
+        "対象市場",
+        ["東証全株式（プライム・スタンダード・グロース）", "プライムのみ", "スタンダードのみ", "グロースのみ"],
     )
-    st.subheader(f"📈 上昇 (+) — {len(up_df)}件")
-    if not up_df.empty:
-        up_h = (len(up_df) + 1) * 35 + 18
-        st.dataframe(up_df, width="stretch", hide_index=True, height=up_h)
-        up_csv = up_df.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("📥 上昇CSV", up_csv, "tse_up.csv", "text/csv")
+    rt_mode = c2_ui.selectbox("取得方式", ["🔴 2段階（Yahoo即時）", "⚡ 一括（日足キャッシュ）"])
+    min_price = c3_ui.number_input("最低株価(円超)", min_value=0, value=100, step=10)
+    with c4_ui:
+        st.write("")
+        if st.button("🔄 再取得"):
+            get_jpx_tickers.clear()
+            get_fixed_history.clear()
+            get_today_quotes.clear()
+            get_auto_tob_exclusions.clear()
+            st.session_state.pop("rt_cache", None)
+            st.toast("全キャッシュをクリアしました")
+
+    t1_ui, t2_ui = st.columns([1.3, 2.4])
+    auto_exclude_tob = t1_ui.checkbox(
+        "🛡️ TOB/MBO銘柄を事前除外（監理・整理は残す）",
+        value=True,
+        help="TOB進行中リスト・直近の適時開示から公開買付(TOB)・MBOの被買収銘柄のみ事前除外します。",
+    )
+    manual_exclude_str = t2_ui.text_input("手動除外コード（カンマ・スペース区切り）", value="", placeholder="例: 7203, 9984")
+
+    with st.container(horizontal=True, vertical_alignment="center", key="preset_bar"):
+        st.markdown("**📌 プリセット:**")
+        for pname, pdata in BUILTIN_PRESETS.items():
+            st.button(pname, key=f"preset_bi_{pname}", on_click=_apply_preset_dict, args=(pdata,))
+        st.markdown("｜")
+        user_slots = st.session_state.get("user_presets", {})
+        for s_idx in (1, 2, 3):
+            has_saved = str(s_idx) in user_slots
+            st.button(
+                f"📂 読込{s_idx}" + ("●" if has_saved else ""),
+                key=f"preset_uload_{s_idx}",
+                on_click=_load_user_preset,
+                args=(s_idx,),
+                disabled=not has_saved,
+                help=f"ファイル({ _PRESET_FILE })からマイプリセット{s_idx}を呼び出します",
+            )
+            st.button(
+                f"💾 保存{s_idx}",
+                key=f"preset_usave_{s_idx}",
+                on_click=_save_user_preset,
+                args=(s_idx,),
+                help=f"現在のA・B・Cの条件をファイル({ _PRESET_FILE })に永続保存します",
+            )
+
+    use_jp_rt = "2段階" in rt_mode
+    st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
+
+    ga, gb, gc = st.columns(3)
+    d_all = [10.0, 5.0, 10.0, 5.0]
+    cfg_a = render_group(ga, "a", "🅰️(2日前)を有効にする", "3日前", True, [True, True, True, True, True], d_all)
+    cfg_b = render_group(gb, "b", "🅱️(1日前)を有効にする", "2日前", True, [False, True, True, True, False], d_all)
+    cfg_c = render_group(gc, "c", "🇨(当日)を有効にする", "前日", True, [False, True, True, True, False], d_all)
+
+auto_excl_set, auto_excl_details = get_auto_tob_exclusions(today_str) if auto_exclude_tob else (set(), {})
+manual_excl_set = {c.strip().upper() for c in re.split(r"[,\s、]+", manual_exclude_str) if c.strip()}
+all_excl_set = auto_excl_set | manual_excl_set
+
+target_df, kw, excluded_hit_count = pd.DataFrame(), "", 0
+if not jpx_df.empty:
+    m_keys = ["プライム", "スタンダード", "グロース"]
+    kw = next((k for k in m_keys if f"{k}のみ" in market_opt), "|".join(m_keys))
+    sub_df = jpx_df[jpx_df["市場・商品区分"].str.contains(kw, na=False)]
+    if all_excl_set:
+        is_excl = sub_df["コード"].isin(all_excl_set)
+        excluded_hit_count = int(is_excl.sum())
+        target_df = sub_df[~is_excl]
     else:
-        st.caption("該当なし")
-    st.subheader(f"📉 下落 (-) — {len(dn_df)}件")
-    if not dn_df.empty:
-        dn_h = (len(dn_df) + 1) * 35 + 18
-        st.dataframe(dn_df, width="stretch", hide_index=True, height=dn_h)
-        dn_csv = dn_df.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("📥 下落CSV", dn_csv, "tse_down.csv", "text/csv")
-    else:
-        st.caption("該当なし")
+        target_df = sub_df
+
+excl_caption = f" ｜ 事前除外: {excluded_hit_count}銘柄（TOB/MBO検知:{len(auto_excl_set)} / 手動:{len(manual_excl_set)}）" if (auto_exclude_tob or manual_excl_set) else ""
+st.caption(f"対象：{len(target_df):,}銘柄（{min_price}円超）{excl_caption}")
+
+if auto_exclude_tob and excluded_hit_count > 0:
+    with st.expander(f"🛡️ 事前除外されたTOB/MBO銘柄を確認（{excluded_hit_count}件）", expanded=False):
+        excl_rows = jpx_df[jpx_df["コード"].isin(all_excl_set)].copy()
+        excl_rows["除外理由"] = excl_rows["コード"].map(lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/MBO"))
+        st.dataframe(excl_rows, width="stretch", hide_index=True)
+
+b_col1, b_col2 = st.columns([3.2, 1.0], vertical_alignment="center")
+manual_run = b_col1.button("🚀 スクリーニング開始", type="primary", width="stretch")
+auto_reload = b_col2.toggle("⏱️ 1分ごとに自動更新", value=False, help="ザラ場中（9:00〜15:30）に60秒ごとに自動で最新株価を取得して更新します")
+
+if manual_run:
+    _execute_screening(target_df, kw, min_price, use_jp_rt, cfg_a, cfg_b, cfg_c, today_str, now_jst)
+
+
+@st.fragment(run_every=60 if auto_reload else None)
+def _live_result_section():
+    cur_jst = datetime.datetime.now(jst)
+    is_market_open = (cur_jst.weekday() < 5) and (datetime.time(9, 0) <= cur_jst.time() <= datetime.time(15, 35))
+
+    if auto_reload:
+        if is_market_open:
+            _execute_screening(target_df, kw, min_price, use_jp_rt, cfg_a, cfg_b, cfg_c, cur_jst.date().strftime("%Y-%m-%d"), cur_jst)
+        else:
+            st.info(f"⏸️ 現在は取引時間外（{cur_jst.strftime('%H:%M')}）のため、自動更新は一時停止中です（9:00〜15:35に自動再開）。")
+
+    if "up_df" in st.session_state:
+        el = st.session_state.get("elapsed", 0)
+        cc = st.session_state.get("cand_count", 0)
+        t_str = st.session_state.get("last_run_time", "")
+        ran_rt, ok_n, ng_n, ch_n, err_msg = st.session_state.get("rt_stats", (False, 0, 0, 0, ""))
+        rt_txt = f" / 即時 新規:{ok_n} 失敗:{ng_n} 再利用:{ch_n}" if ran_rt else ""
+        if ran_rt and ng_n > 0 and err_msg:
+            rt_txt += f" [{err_msg}]"
+        up_df, dn_df = st.session_state["up_df"], st.session_state["dn_df"]
+        st.success(f"完了 [{t_str}]（{el:.1f}秒 / 候補:{cc}{rt_txt}） **上昇 {len(up_df)}件 / 下落 {len(dn_df)}件**")
+        _render_result_table("📈 上昇 (+)", up_df, "tse_up.csv")
+        _render_result_table("📉 下落 (-)", dn_df, "tse_down.csv")
+
+
+_live_result_section()
