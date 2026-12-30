@@ -629,7 +629,6 @@ def _download_chunk(bcodes, period_str="10d"):
           subset=["Close"]
       )
       if not df.empty:
-        # float32で保持してメモリ・ディスクキャッシュを軽量化
         out[code] = (
             df.index.strftime("%Y-%m-%d").tolist(),
             df["Open"].to_numpy(dtype=np.float32),
@@ -657,7 +656,6 @@ def _fetch_yf_parallel(codes_tuple, period_str, msg_prefix):
   return raw
 
 
-# 10日足一本化＆時間帯フェーズ別キャッシュ（15:30以降に自動で確定足へ切替）
 @st.cache_data(persist="disk", show_spinner=False)
 def get_market_bars(day_str, phase_key, market_kw, codes_tuple):
   raw = _fetch_yf_parallel(
@@ -665,7 +663,6 @@ def get_market_bars(day_str, phase_key, market_kw, codes_tuple):
   )
   if not raw:
     return {}, ""
-  # 全銘柄の最新日付の最頻値を「市場の最新営業日」として特定
   latest_dates = [dates[-1] for dates, _, _ in raw.values() if dates]
   market_latest_dt = (
       Counter(latest_dates).most_common(1)[0][0] if latest_dates else day_str
@@ -714,12 +711,19 @@ def _execute_screening(
     return
 
   t0_sec = time.time()
-  # 平日 9:00〜15:30 をザラ場中と判定
-  is_intraday = (now_jst.weekday() < 5) and (
+  # 平日 9:00〜15:30 をザラ場中、平日 15:30以降を当日引け後、それ以外（9:00前・土日祝）を前営業日確定と判定
+  is_weekday = now_jst.weekday() < 5
+  is_intraday = is_weekday and (
       datetime.time(9, 0) <= now_jst.time() < datetime.time(15, 30)
   )
-  # 15:30以降、または9:00前・休日は「大引け確定モード」
-  phase_key = "intraday" if is_intraday else "closed"
+  is_today_after_close = is_weekday and (
+      now_jst.time() >= datetime.time(15, 30)
+  )
+  phase_key = (
+      "intraday"
+      if is_intraday
+      else ("after_close" if is_today_after_close else "overnight")
+  )
 
   target_codes = tuple(target_df["コード"].tolist())
   raw_bars, market_latest_dt = get_market_bars(
@@ -729,20 +733,24 @@ def _execute_screening(
     st.error("株価データの取得に失敗しました。「🔄 再取得」をお試しください。")
     return
 
-  # 基準日(Cの日付)の決定：ザラ場中は今日、それ以外は市場の最新営業日
-  ref_c_date = today_str if is_intraday else market_latest_dt
-  mode_label = (
-      f"🟢 ザラ場リアルタイム（C = {ref_c_date} 現在値）"
-      if is_intraday
-      else f"🔵 大引け確定モード（C = {ref_c_date} 終値）"
-  )
+  # 基準日(Cの日付)の決定：平日の9:00以降は常に「今日(today_str)」、それ以外は市場の最新営業日
+  if is_intraday or is_today_after_close:
+    ref_c_date = today_str
+  else:
+    ref_c_date = market_latest_dt
 
-  # ザラ場中のみ2段階即時スクレイピングを有効化（引け後はスキップして爆速化）
-  run_yahoo_rt = uc and use_jp_rt and is_intraday
+  if is_intraday:
+    mode_label = f"🟢 ザラ場リアルタイム（C = {ref_c_date} 現在値）"
+  elif is_today_after_close:
+    mode_label = f"🔵 本日大引け確定（C = {ref_c_date} 終値）"
+  else:
+    mode_label = f"🌙 時間外・直近営業日（C = {ref_c_date} 終値）"
+
+  # 平日の9:00以降は、yfinanceの反映遅延を補うためYahoo日本版から取得を有効化
+  need_yahoo_fetch = uc and (is_intraday or is_today_after_close)
   only_c = uc and not (ua or ub)
   name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
 
-  # 10日足から各銘柄の (c3, o2, c2, o1, c1, o0, c0) を構築
   parsed_map = {}
   yf_has_ref_c = False
   for code in target_codes:
@@ -784,8 +792,13 @@ def _execute_screening(
   for code, (c3, o2, c2, o1, c1, o0, c0) in parsed_map.items():
     if (ua and c3 is None) or c1 <= min_price or c1 <= 0:
       continue
-    # 大引け確定モードでC有効時、最新営業日の取引がない銘柄は除外
-    if (not is_intraday) and uc and (o0 is None or c0 is None or c0 <= min_price):
+    # 深夜・休日の場合のみ、最新営業日の取引がない銘柄を事前除外
+    if (
+        (not is_intraday)
+        and (not is_today_after_close)
+        and uc
+        and (o0 is None or c0 is None or c0 <= min_price)
+    ):
       continue
 
     dir_hits = {}
@@ -820,16 +833,20 @@ def _execute_screening(
           "dir_hits": dir_hits,
       })
 
-  # ザラ場中のみYahoo即時取得を実行
+  # ザラ場中、または「本日大引け後でyfinanceにまだ当日足が反映されていない場合」にYahoo日本版から取得
   rt_map, rt_ok, rt_ng, rt_cached = {}, 0, 0, 0
-  if run_yahoo_rt and candidates:
+  should_scrape = need_yahoo_fetch and (use_jp_rt or not yf_has_ref_c)
+  if should_scrape and candidates:
     rt_store = st.session_state.setdefault("rt_cache", {})
     now_ts = time.time()
+    cache_ttl = 55 if is_intraday else 3600
     to_fetch = []
     for c in candidates:
       cd = c["code"]
+      if is_today_after_close and c["o0"] is not None and c["c0"] is not None:
+        continue
       hit = rt_store.get(cd)
-      if hit and (now_ts - hit[0]) < 55:
+      if hit and (now_ts - hit[0]) < cache_ttl:
         rt_map[cd] = hit[1]
         rt_cached += 1
       else:
@@ -837,13 +854,16 @@ def _execute_screening(
     if to_fetch:
       stxt = st.empty()
       stxt.text(
-          f"② 候補 {len(to_fetch)}件のみ即時取得中... (キャッシュ:{rt_cached}件)"
+          f"② 候補 {len(to_fetch)}件の当日値を取得中... (キャッシュ:{rt_cached}件)"
       )
       with ThreadPoolExecutor(max_workers=4) as ex:
         for cd, rt in zip(
-            to_fetch, ex.map(lambda x: fetch_jp_realtime(x, today_str), to_fetch)
+            to_fetch,
+            ex.map(lambda x: fetch_jp_realtime(x, today_str), to_fetch),
         ):
           if rt:
+            if not is_intraday:
+              rt["src"] = "Yahoo確定"
             rt_map[cd] = rt
             rt_store[cd] = (time.time(), rt)
             rt_ok += 1
@@ -851,13 +871,13 @@ def _execute_screening(
             rt_ng += 1
       stxt.empty()
 
-  # ザラ場中でYahoo即時取得に失敗した銘柄の1dフォールバック
+  # フォールバック（1d取得）
   failed_codes = [
       it["code"]
       for it in candidates
-      if run_yahoo_rt and it["code"] not in rt_map
+      if should_scrape and it["code"] not in rt_map and it["o0"] is None
   ]
-  if uc and failed_codes and is_intraday:
+  if uc and failed_codes and (is_intraday or is_today_after_close):
     fallback_raw = _download_chunk(failed_codes, "1d")
     for it in candidates:
       cd = it["code"]
@@ -917,7 +937,7 @@ def _execute_screening(
   st.session_state["cand_count"] = len(candidates)
   st.session_state["mode_label"] = mode_label
   st.session_state["rt_stats"] = (
-      run_yahoo_rt,
+      should_scrape,
       rt_ok,
       rt_ng,
       rt_cached,
