@@ -99,7 +99,7 @@ def get_auto_tob_exclusions(day_str):
 
     # 1. TOBメモ（「直近のTOB案件」の対象企業コードのみ）
     try:
-        r = sess.get("https://tob-memo.com", timeout=5)
+        r = sess.get("https://" + "tob-memo.com", timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
             sec = r.text.split("TOB案件一覧を見る")[0]
@@ -112,7 +112,7 @@ def get_auto_tob_exclusions(day_str):
 
     # 2. M&A Online（「TOB速報・進行中案件」テーブルの対象企業のみ抽出し買い手コードを除外）
     try:
-        r = sess.get("https://maonline.jp", timeout=5)
+        r = sess.get("https://" + "maonline.jp", timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
             rows = re.findall(r"<tr[^>]*>(.*?)</tr>", r.text, re.S)
@@ -132,7 +132,7 @@ def get_auto_tob_exclusions(day_str):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
         for page in range(1, 5):
             try:
-                u = f"https://kabutan.jp{dt_str}&page={page}"
+                u = "https://" + f"kabutan.jp/disclosures/?date={dt_str}&page={page}"
                 r = sess.get(u, timeout=4)
                 if r.status_code != 200:
                     break
@@ -184,7 +184,7 @@ def fetch_jp_realtime(code, today_str=None):
     global _LAST_RT_ERR
     try:
         time.sleep(0.08)
-        url = f"https://yahoo.co.jp{code}.T"
+        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
         res = _get_session().get(url, timeout=5)
         if res.status_code != 200:
             _LAST_RT_ERR = f"HTTP {res.status_code}"
@@ -477,7 +477,7 @@ def _download_chunk(bcodes, period_str="10d"):
 @st.cache_data(persist="disk", show_spinner=False)
 def get_fixed_history(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
-    bsz = 400
+    bsz = 1000
     chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
@@ -514,7 +514,7 @@ def get_fixed_history(day_str, market_kw, codes_tuple):
 @st.cache_data(ttl=600, show_spinner=False)
 def get_today_quotes(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
-    bsz = 400
+    bsz = 1000
     chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
