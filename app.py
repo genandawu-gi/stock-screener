@@ -91,13 +91,13 @@ def get_jpx_tickers():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def get_auto_tob_exclusions(day_str):
-    """現在実施中のTOB・MBO銘柄コードを複数ソースから事前取得（監理・整理銘柄は除外しない）"""
+    """現在実施中のTOB・MBO対象銘柄のみ事前除外（買い手企業や単なる子会社再編の誤除外を防止）"""
     excluded = set()
     details = {}
     sess = _get_session()
-    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
+    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|スクイーズアウト)")
 
-    # TOBメモは「直近のTOB案件」ブロックのみに限定し、買付者コードや終了済み案件の誤除外を防止
+    # 1. TOBメモ（「直近のTOB案件」の対象企業コードのみ）
     try:
         r = sess.get("https://tob-memo.com", timeout=5)
         if r.status_code == 200:
@@ -106,21 +106,27 @@ def get_auto_tob_exclusions(day_str):
             for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", sec):
                 c = m.group(1)
                 excluded.add(c)
-                details[c] = "TOB進行中リスト(TOBメモ)"
+                details[c] = "TOB進行中(TOBメモ)"
     except Exception:
         pass
 
+    # 2. M&A Online（「TOB速報・進行中案件」テーブルの対象企業のみ抽出し買い手コードを除外）
     try:
         r = sess.get("https://maonline.jp", timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
-            for m in re.finditer(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", r.text):
-                c = m.group(1)
-                excluded.add(c)
-                details[c] = "TOB進行中リスト(MAonline)"
+            rows = re.findall(r"<tr[^>]*>(.*?)</tr>", r.text, re.S)
+            for row in rows:
+                if any(k in row for k in ("買付中", "予定", "実施中")):
+                    codes_in_row = re.findall(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", row)
+                    if codes_in_row:
+                        target_c = codes_in_row[-1]
+                        excluded.add(target_c)
+                        details[target_c] = "TOB進行中(MAonline)"
     except Exception:
         pass
 
+    # 3. 株探 適時開示（直近8日分のTOB/MBO発表）
     base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
     for d_off in range(8):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
@@ -173,16 +179,25 @@ def _extract_yahoo_field(html, label):
     return None
 
 
-def fetch_jp_realtime(code):
+def fetch_jp_realtime(code, today_str=None):
+    """Yahoo!ファイナンスから即時株価を取得（特別気配・S高張り付き未寄付きも救済）"""
     global _LAST_RT_ERR
     try:
-        time.sleep(0.1)
+        time.sleep(0.08)
         url = f"https://yahoo.co.jp{code}.T"
         res = _get_session().get(url, timeout=5)
         if res.status_code != 200:
             _LAST_RT_ERR = f"HTTP {res.status_code}"
             return None
         html = res.text
+
+        # 取引日付チェック（休場日に前営業日のデータを当日と誤認するのを防止）
+        if today_str:
+            md_str = f"{int(today_str[5:7])}/{int(today_str[8:10])}"
+            if (today_str not in html) and (md_str not in html):
+                _LAST_RT_ERR = "本日取引なし"
+                return None
+
         c_val = None
         for pat in [
             r'"price"\s*:\s*"?([\d,\.]+)"?',
@@ -193,6 +208,7 @@ def fetch_jp_realtime(code):
             if mc:
                 c_val = float(mc.group(1).replace(",", ""))
                 break
+
         o_val = None
         for pat in [
             r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
@@ -204,10 +220,14 @@ def fetch_jp_realtime(code):
                 break
         if not o_val:
             o_val = _extract_yahoo_field(html, "始値")
+
+        # 特別気配などで未寄付き（始値なし）の場合は現在値/気配値を始値として救済
+        if c_val and not o_val:
+            o_val = c_val
+
         if c_val and o_val:
             return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": False}
-        else:
-            _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
+        _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
     except Exception as e:
         _LAST_RT_ERR = str(e)
     return None
@@ -457,7 +477,7 @@ def _download_chunk(bcodes, period_str="10d"):
 @st.cache_data(persist="disk", show_spinner=False)
 def get_fixed_history(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
-    bsz = 1000
+    bsz = 400
     chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
@@ -494,7 +514,7 @@ def get_fixed_history(day_str, market_kw, codes_tuple):
 @st.cache_data(ttl=600, show_spinner=False)
 def get_today_quotes(day_str, market_kw, codes_tuple):
     codes = list(codes_tuple)
-    bsz = 1000
+    bsz = 400
     chunks = [codes[i : i + bsz] for i in range(0, len(codes), bsz)]
     pbar, stxt = st.progress(0), st.empty()
     raw = {}
@@ -510,103 +530,6 @@ def get_today_quotes(day_str, market_kw, codes_tuple):
         if dates[-1] >= day_str:
             today_map[code] = (float(ops[-1]), float(cls[-1]))
     return today_map
-
-
-# --- 前半のURL省略箇所を補完する上書き定義 ---
-@st.cache_data(ttl=3600, show_spinner=False)
-def get_auto_tob_exclusions(day_str):
-    excluded = set()
-    details = {}
-    sess = _get_session()
-    tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|完全子会社化|スクイーズアウト)")
-    try:
-        r = sess.get("https://" + "tob-memo.com", timeout=5)
-        if r.status_code == 200:
-            r.encoding = r.apparent_encoding
-            sec = r.text.split("TOB案件一覧を見る")[0]
-            for m in re.finditer(r"[（\(]\s*([0-9][0-9A-Z]{3})\s*[）\)]", sec):
-                c = m.group(1)
-                excluded.add(c)
-                details[c] = "TOB進行中リスト(TOBメモ)"
-    except Exception:
-        pass
-    try:
-        r = sess.get("https://" + "maonline.jp/tob_list", timeout=5)
-        if r.status_code == 200:
-            r.encoding = r.apparent_encoding
-            for m in re.finditer(r"[＜<]\s*([0-9][0-9A-Z]{3})\s*[＞>]", r.text):
-                c = m.group(1)
-                excluded.add(c)
-                details[c] = "TOB進行中リスト(MAonline)"
-    except Exception:
-        pass
-    base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
-    for d_off in range(8):
-        dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
-        for page in range(1, 5):
-            try:
-                u = "https://" + f"kabutan.jp/disclosures/?date={dt_str}&page={page}"
-                r = sess.get(u, timeout=4)
-                if r.status_code != 200:
-                    break
-                html = r.text
-                rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S)
-                found_row = False
-                for row in rows:
-                    cm = re.search(r"/stock/\?code=([0-9A-Z]{4})", row)
-                    if cm:
-                        found_row = True
-                        code = cm.group(1)
-                        plain = re.sub(r"<[^>]+>", " ", row)
-                        if tob_kw.search(plain):
-                            excluded.add(code)
-                            details[code] = f"適時開示({dt_str[4:6]}/{dt_str[6:]})"
-                if not found_row or "次のページ" not in html:
-                    break
-            except Exception:
-                break
-    return excluded, details
-
-
-def fetch_jp_realtime(code):
-    global _LAST_RT_ERR
-    try:
-        time.sleep(0.1)
-        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
-        res = _get_session().get(url, timeout=5)
-        if res.status_code != 200:
-            _LAST_RT_ERR = f"HTTP {res.status_code}"
-            return None
-        html = res.text
-        c_val = None
-        for pat in [
-            r'"price"\s*:\s*"?([\d,\.]+)"?',
-            r'"regularMarketPrice"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
-            r'class=["\'][^"\']*PriceBoard__price[^"\']*["\'][^>]*>.*?<span[^>]*>([\d,\.]+)</span>',
-        ]:
-            mc = re.search(pat, html, re.S)
-            if mc:
-                c_val = float(mc.group(1).replace(",", ""))
-                break
-        o_val = None
-        for pat in [
-            r'"openPrice"\s*:\s*"?([\d,\.]+)"?',
-            r'"regularMarketOpen"\s*:\s*\{\s*"raw"\s*:\s*([\d\.]+)',
-        ]:
-            mo = re.search(pat, html, re.S)
-            if mo:
-                o_val = float(mo.group(1).replace(",", ""))
-                break
-        if not o_val:
-            o_val = _extract_yahoo_field(html, "始値")
-        if c_val and o_val:
-            return {"open": o_val, "close": c_val, "src": "Yahoo即時", "is_tob": False}
-        else:
-            _LAST_RT_ERR = f"パース失敗(c={c_val}, o={o_val})"
-    except Exception as e:
-        _LAST_RT_ERR = str(e)
-    return None
-# ---------------------------------------------
 
 
 jpx_df = get_jpx_tickers()
@@ -639,7 +562,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     auto_exclude_tob = t1_ui.checkbox(
         "🛡️ TOB/MBO銘柄を事前除外（監理・整理は残す）",
         value=True,
-        help="TOB進行中リスト・直近の適時開示から公開買付(TOB)・MBO・完全子会社化の銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
+        help="TOB進行中リスト・直近の適時開示から公開買付(TOB)・MBOの被買収銘柄のみ事前除外します。監理・整理銘柄は対象に残ります。",
     )
     manual_exclude_str = t2_ui.text_input(
         "手動除外コード（カンマ・スペース区切り）",
@@ -693,9 +616,9 @@ if auto_exclude_tob and excluded_hit_count > 0:
         excl_rows["除外理由"] = excl_rows["コード"].map(
             lambda c: "手動指定" if c in manual_excl_set else auto_excl_details.get(c, "TOB/MBO")
         )
-        st.dataframe(excl_rows, use_container_width=True, hide_index=True)
+        st.dataframe(excl_rows, width="stretch", hide_index=True)
 
-if st.button("🚀 スクリーニング開始", type="primary", use_container_width=True):
+if st.button("🚀 スクリーニング開始", type="primary", width="stretch"):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
         st.stop()
@@ -707,21 +630,25 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
         st.stop()
 
     t0_sec = time.time()
-    if (now_jst.weekday() >= 5 or now_jst.hour < 9) and uc:
-        st.info("ℹ️ 休場・開場前のため当日(C)が未確定の場合があります。")
+    is_closed_time = (now_jst.weekday() >= 5) or (now_jst.hour < 9)
+    if is_closed_time and uc:
+        st.warning(
+            "⚠️ 休場日または開場前（9:00前）のため、当日(C)のデータはまだ存在しません。"
+            "休場日に分析する場合は「🇨(当日)」のチェックを外して実行してください。"
+        )
 
     only_c = uc and (not ua) and (not ub)
     target_codes = tuple(target_df["コード"].tolist())
     fixed_map = get_fixed_history(today_str, kw, target_codes)
     today_map = {}
-    if uc:
+    if uc and (not is_closed_time):
         today_map = get_today_quotes(today_str, kw, target_codes)
     yf_has_today = len(today_map) > 0
-    direct_to_kabutan = uc and use_jp_rt and ((not only_c) or (not yf_has_today))
+    direct_to_kabutan = uc and use_jp_rt and (not is_closed_time) and ((not only_c) or (not yf_has_today))
 
     if only_c and use_jp_rt and yf_has_today:
         st.info("ℹ️ 当日(C)のみ有効のため、当日足(1d)キャッシュで高速スキャンします。")
-    elif only_c and use_jp_rt and (not yf_has_today):
+    elif only_c and use_jp_rt and (not yf_has_today) and (not is_closed_time):
         st.info("ℹ️ yfinanceに当日足が未反映のため、Yahoo即時データから直接取得します。")
 
     name_map = dict(zip(target_df["コード"], target_df["銘柄名"]))
@@ -785,7 +712,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
             stxt = st.empty()
             stxt.text(f"② 候補 {len(to_fetch)}件のみ即時取得中... (キャッシュ:{rt_cached}件)")
             with ThreadPoolExecutor(max_workers=4) as ex:
-                for cd, rt in zip(to_fetch, ex.map(fetch_jp_realtime, to_fetch)):
+                for cd, rt in zip(to_fetch, ex.map(lambda x: fetch_jp_realtime(x, today_str), to_fetch)):
                     if rt:
                         rt_map[cd] = rt
                         rt_store[cd] = (time.time(), rt)
@@ -797,7 +724,7 @@ if st.button("🚀 スクリーニング開始", type="primary", use_container_w
     failed_codes = [
         it["code"] for it in candidates if direct_to_kabutan and it["code"] not in rt_map
     ]
-    if uc and failed_codes:
+    if uc and failed_codes and (not is_closed_time):
         fallback_raw = _download_chunk(failed_codes, "1d")
         for it in candidates:
             cd = it["code"]
@@ -883,7 +810,7 @@ if "up_df" in st.session_state:
     st.subheader(f"📈 上昇 (+) — {len(up_df)}件")
     if not up_df.empty:
         up_h = (len(up_df) + 1) * 35 + 18
-        st.dataframe(up_df, use_container_width=True, hide_index=True, height=up_h)
+        st.dataframe(up_df, width="stretch", hide_index=True, height=up_h)
         up_csv = up_df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("📥 上昇CSV", up_csv, "tse_up.csv", "text/csv")
     else:
@@ -891,7 +818,7 @@ if "up_df" in st.session_state:
     st.subheader(f"📉 下落 (-) — {len(dn_df)}件")
     if not dn_df.empty:
         dn_h = (len(dn_df) + 1) * 35 + 18
-        st.dataframe(dn_df, use_container_width=True, hide_index=True, height=dn_h)
+        st.dataframe(dn_df, width="stretch", hide_index=True, height=dn_h)
         dn_csv = dn_df.to_csv(index=False).encode("utf-8-sig")
         st.download_button("📥 下落CSV", dn_csv, "tse_down.csv", "text/csv")
     else:
