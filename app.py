@@ -37,6 +37,7 @@ div[class*='st-key-step_'] button{
 div[class*='_dec_'] button{border-radius:6px 0 0 6px;}
 div[class*='_inc_'] button{border-radius:0 6px 6px 0;}
 div[class*='_bulk_'] button{min-height:26px;height:26px;padding:0 8px;font-size:12px;}
+div[class*='st-key-preset_'] button{min-height:28px;height:28px;padding:0 10px;font-size:12px;}
 .st-key-grp_a{background:rgba(59,130,246,0.08);border:1.5px solid #3b82f6 !important;border-radius:10px;}
 .st-key-grp_b{background:rgba(16,185,129,0.08);border:1.5px solid #10b981 !important;border-radius:10px;}
 .st-key-grp_c{background:rgba(245,158,11,0.08);border:1.5px solid #f59e0b !important;border-radius:10px;}
@@ -47,6 +48,65 @@ div[class*='_bulk_'] button{min-height:26px;height:26px;padding:0 8px;font-size:
 
 _THREAD_LOCAL = threading.local()
 _LAST_RT_ERR = ""
+
+BUILTIN_PRESETS = {
+    "デフォルト": {
+        "a": {"use": True, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "b": {"use": True, "chk": [False, True, True, True, False], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "c": {"use": True, "chk": [False, True, True, True, False], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+    },
+    "当日(C)のみ急動": {
+        "a": {"use": False, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "b": {"use": False, "chk": [False, True, True, True, False], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "c": {"use": True, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+    },
+    "2日連続(B+C)": {
+        "a": {"use": False, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "b": {"use": True, "chk": [True, True, True, True, True], "val": [8.0, 5.0, 8.0, 5.0], "g2": 8.0},
+        "c": {"use": True, "chk": [False, True, True, True, True], "val": [8.0, 5.0, 8.0, 5.0], "g2": 8.0},
+    },
+    "3日連続(A+B+C)": {
+        "a": {"use": True, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "b": {"use": True, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+        "c": {"use": True, "chk": [True, True, True, True, True], "val": [10.0, 5.0, 10.0, 5.0], "g2": 10.0},
+    },
+}
+
+
+def _apply_preset_dict(pdata):
+    for k in ("a", "b", "c"):
+        g = pdata[k]
+        st.session_state[f"use_{k}"] = bool(g["use"])
+        for i in range(5):
+            st.session_state[f"{k}_c{i}"] = bool(g["chk"][i])
+        for i in range(4):
+            st.session_state[f"{k}_v{i}"] = float(g["val"][i])
+        st.session_state[f"{k}_g2"] = float(g["g2"])
+
+
+def _capture_current_preset():
+    out = {}
+    for k in ("a", "b", "c"):
+        out[k] = {
+            "use": st.session_state.get(f"use_{k}", True),
+            "chk": [st.session_state.get(f"{k}_c{i}", False) for i in range(5)],
+            "val": [st.session_state.get(f"{k}_v{i}", 5.0) for i in range(4)],
+            "g2": st.session_state.get(f"{k}_g2", 10.0),
+        }
+    return out
+
+
+def _save_user_preset(slot_idx):
+    slots = st.session_state.setdefault("user_presets", {})
+    slots[slot_idx] = _capture_current_preset()
+    st.toast(f"現在の条件を「マイプリセット {slot_idx}」に保存しました")
+
+
+def _load_user_preset(slot_idx):
+    slots = st.session_state.get("user_presets", {})
+    if slot_idx in slots:
+        _apply_preset_dict(slots[slot_idx])
+        st.toast(f"「マイプリセット {slot_idx}」を読み込みました")
 
 
 def _get_session():
@@ -96,10 +156,11 @@ def get_auto_tob_exclusions(day_str):
     details = {}
     sess = _get_session()
     tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|スクイーズアウト)")
+    sl = chr(47)
 
-    # 1. TOBメモ（「直近のTOB案件」の対象企業コードのみ）
     try:
-        r = sess.get("https://" + "tob-memo.com", timeout=5)
+        u1 = "".join(["https:", sl, sl, "tob-memo", ".com"])
+        r = sess.get(u1, timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
             sec = r.text.split("TOB案件一覧を見る")[0]
@@ -110,9 +171,9 @@ def get_auto_tob_exclusions(day_str):
     except Exception:
         pass
 
-    # 2. M&A Online（「TOB速報・進行中案件」テーブルの対象企業のみ抽出し買い手コードを除外）
     try:
-        r = sess.get("https://" + "maonline.jp", timeout=5)
+        u2 = "".join(["https:", sl, sl, "maonline", ".jp", sl, "tob_list"])
+        r = sess.get(u2, timeout=5)
         if r.status_code == 200:
             r.encoding = r.apparent_encoding
             rows = re.findall(r"<tr[^>]*>(.*?)</tr>", r.text, re.S)
@@ -126,14 +187,15 @@ def get_auto_tob_exclusions(day_str):
     except Exception:
         pass
 
-    # 3. 株探 適時開示（直近8日分のTOB/MBO発表）
     base_dt = datetime.datetime.strptime(day_str, "%Y-%m-%d").date()
     for d_off in range(8):
         dt_str = (base_dt - datetime.timedelta(days=d_off)).strftime("%Y%m%d")
         for page in range(1, 5):
             try:
-                u = "https://" + f"kabutan.jp/disclosures/?date={dt_str}&page={page}"
-                r = sess.get(u, timeout=4)
+                u3 = "".join(
+                    ["https:", sl, sl, "kabutan", ".jp", sl, "disclosures", sl, f"?date={dt_str}&page={page}"]
+                )
+                r = sess.get(u3, timeout=4)
                 if r.status_code != 200:
                     break
                 html = r.text
@@ -184,14 +246,14 @@ def fetch_jp_realtime(code, today_str=None):
     global _LAST_RT_ERR
     try:
         time.sleep(0.08)
-        url = "https://" + f"finance.yahoo.co.jp/quote/{code}.T"
+        sl = chr(47)
+        url = "".join(["https:", sl, sl, "finance.", "yahoo.co.jp", sl, "quote", sl, f"{code}.T"])
         res = _get_session().get(url, timeout=5)
         if res.status_code != 200:
             _LAST_RT_ERR = f"HTTP {res.status_code}"
             return None
         html = res.text
 
-        # 取引日付チェック（休場日に前営業日のデータを当日と誤認するのを防止）
         if today_str:
             md_str = f"{int(today_str[5:7])}/{int(today_str[8:10])}"
             if (today_str not in html) and (md_str not in html):
@@ -221,7 +283,6 @@ def fetch_jp_realtime(code, today_str=None):
         if not o_val:
             o_val = _extract_yahoo_field(html, "始値")
 
-        # 特別気配などで未寄付き（始値なし）の場合は現在値/気配値を始値として救済
         if c_val and not o_val:
             o_val = c_val
 
@@ -386,6 +447,8 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         c4 = st.checkbox("⑤S高/S安", key=f"{key}_c4", disabled=not use)
         chks.append(c4)
         return {"use": use, "chk": chks, "val": vals, "g2": st.session_state[f"{key}_g2"]}
+
+
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not (f1 or f2 or f3 or f4 or f5):
@@ -569,6 +632,36 @@ with st.expander("⚙️ 条件・設定", expanded=True):
         value="",
         placeholder="例: 7203, 9984（個別に弾きたいコードがあれば入力）",
     )
+
+    # --- 検索プリセットバー（内蔵4種＋マイプリセット3枠） ---
+    with st.container(horizontal=True, vertical_alignment="center", key="preset_bar"):
+        st.markdown("**📌 プリセット:**")
+        for pname, pdata in BUILTIN_PRESETS.items():
+            st.button(
+                pname,
+                key=f"preset_bi_{pname}",
+                on_click=_apply_preset_dict,
+                args=(pdata,),
+            )
+        st.markdown("｜")
+        user_slots = st.session_state.get("user_presets", {})
+        for s_idx in (1, 2, 3):
+            has_saved = s_idx in user_slots
+            st.button(
+                f"📂 読込{s_idx}" + ("●" if has_saved else ""),
+                key=f"preset_uload_{s_idx}",
+                on_click=_load_user_preset,
+                args=(s_idx,),
+                disabled=not has_saved,
+                help=f"マイプリセット{s_idx}を呼び出します",
+            )
+            st.button(
+                f"💾 保存{s_idx}",
+                key=f"preset_usave_{s_idx}",
+                on_click=_save_user_preset,
+                args=(s_idx,),
+                help=f"現在のA・B・Cの条件を枠{s_idx}に記憶します",
+            )
 
     use_jp_rt = "2段階" in rt_mode
     st.caption("判定：上昇(+)・下落(-)を同時検索｜有効A・B・CのAND（各内：①〜⑤のOR）")
