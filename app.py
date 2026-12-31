@@ -140,7 +140,6 @@ BUILTIN_PRESETS = {
     },
 }
 
-
 def is_tse_business_day(dt_date):
     """東証の営業日判定（土日・年末年始12/31〜1/3・国民の祝日を除外）"""
     if dt_date.weekday() >= 5:
@@ -153,6 +152,12 @@ def is_tse_business_day(dt_date):
         return False
     return True
 
+def get_daily_reset_key(now_dt):
+    """毎朝 8:30 を境にキャッシュキーを切り替える（8:30以前は前日扱い）"""
+    if now_dt.time() < datetime.time(8, 30):
+        base_date = now_dt.date() - datetime.timedelta(days=1)
+        return f"{base_date.strftime('%Y-%m-%d')}_pre830"
+    return f"{now_dt.date().strftime('%Y-%m-%d')}_post830"
 
 def _read_presets_file():
     if os.path.exists(_PRESET_FILE):
@@ -165,14 +170,12 @@ def _read_presets_file():
             pass
     return {}
 
-
 def _write_presets_file(slots):
     try:
         with open(_PRESET_FILE, "w", encoding="utf-8") as f:
             json.dump(slots, f, ensure_ascii=False, indent=2)
     except Exception as e:
         st.error(f"プリセット保存エラー: {e}")
-
 
 def _apply_preset_dict(pdata):
     for k in ("a", "b", "c"):
@@ -183,7 +186,6 @@ def _apply_preset_dict(pdata):
         for i in range(4):
             st.session_state[f"{k}_v{i}"] = float(g["val"][i])
         st.session_state[f"{k}_g2"] = float(g["g2"])
-
 
 def _save_user_preset(slot_idx):
     slots = st.session_state.setdefault("user_presets", _read_presets_file())
@@ -199,14 +201,12 @@ def _save_user_preset(slot_idx):
     _write_presets_file(slots)
     st.toast(f"「マイプリセット {slot_idx}」をファイルに永続保存しました")
 
-
 def _load_user_preset(slot_idx):
     slots = st.session_state.setdefault("user_presets", _read_presets_file())
     pdata = slots.get(str(slot_idx))
     if pdata:
         _apply_preset_dict(pdata)
         st.toast(f"「マイプリセット {slot_idx}」を読み込みました")
-
 
 def _get_session():
     sess = getattr(_THREAD_LOCAL, "session", None)
@@ -221,9 +221,8 @@ def _get_session():
         _THREAD_LOCAL.session = sess
     return sess
 
-
 @st.cache_data(persist="disk", show_spinner=False)
-def get_jpx_tickers():
+def get_jpx_tickers(reset_key=""):
     files = sorted(glob.glob("*.xls*") + glob.glob("*.csv"))
     if not files:
         st.warning("Excel/CSVがありません。")
@@ -254,9 +253,8 @@ def get_jpx_tickers():
     st.error("有効なJPX一覧がありません。")
     return pd.DataFrame()
 
-
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_auto_tob_exclusions(day_str):
+def get_auto_tob_exclusions(day_str, reset_key=""):
     excluded, details = set(), {}
     sess = _get_session()
     tob_kw = re.compile(r"(?:公開買付|ＴＯＢ|TOB|ＭＢＯ|MBO|スクイーズアウト)")
@@ -319,7 +317,6 @@ def get_auto_tob_exclusions(day_str):
                 break
     return excluded, details
 
-
 def get_price_limit(p):
     table = [
         (100, 30), (200, 50), (500, 80), (700, 100), (1000, 150),
@@ -332,7 +329,6 @@ def get_price_limit(p):
         (20000000, 4000000), (30000000, 5000000), (50000000, 7000000),
     ]
     return next((lim for price, lim in table if p < price), 10000000)
-
 
 def _fetch_kabutan_quote(code, today_str=None):
     try:
@@ -366,7 +362,6 @@ def _fetch_kabutan_quote(code, today_str=None):
     except Exception:
         pass
     return None
-
 
 def fetch_jp_realtime(code, today_str=None, strict_date=True):
     global _LAST_RT_ERR
@@ -424,15 +419,12 @@ def fetch_jp_realtime(code, today_str=None, strict_date=True):
         _LAST_RT_ERR = str(e)
     return None
 
-
 def _clamp_pct(val):
     return round(min(99.0, max(0.1, float(val))), 2)
-
 
 def _set_group_checks(key, state):
     for i in range(5):
         st.session_state[f"{key}_c{i}"] = state
-
 
 def _step_value(state_key, delta):
     dv = 10.0 if state_key.endswith(("_v0", "_v2", "_g2")) else 5.0
@@ -440,13 +432,11 @@ def _step_value(state_key, delta):
         st.session_state.get(state_key, dv) + delta
     )
 
-
 def _step_group_values(key, delta):
     for i in range(4):
         sk = f"{key}_v{i}"
         dv = 10.0 if i in (0, 2) else 5.0
         st.session_state[sk] = _clamp_pct(st.session_state.get(sk, dv) + delta)
-
 
 def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
     rows = [
@@ -572,7 +562,6 @@ def render_group(col, key, title, prev_lbl, use_default, defaults, dvals):
         "g2": st.session_state[f"{key}_g2"],
     }
 
-
 def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     f1, f2, f3, f4, f5 = cfg["chk"]
     if not cfg["use"] or not any(cfg["chk"]):
@@ -622,7 +611,6 @@ def eval_group(cfg, prev_c, op, cl, is_up, tag, prev_lbl):
     matched = [lb for r, lb in zip(conds, labels) if r]
     return bool(matched), matched
 
-
 def _download_chunk(bcodes, period_str="10d"):
     tks = [f"{c}.T" for c in bcodes]
     try:
@@ -659,7 +647,6 @@ def _download_chunk(bcodes, period_str="10d"):
             continue
     return out
 
-
 def _fetch_yf_parallel(codes_tuple, period_str, msg_prefix):
     """チャンク分割（300件単位）＋欠損銘柄の自動リトライ（最大2回）付き一括取得"""
     codes = list(codes_tuple)
@@ -675,7 +662,6 @@ def _fetch_yf_parallel(codes_tuple, period_str, msg_prefix):
             stxt.text(f"{msg_prefix} ({idx}/{len(chunks)})")
             pbar.progress(idx / len(chunks))
 
-    # 取りこぼした銘柄があれば最大2回まで自動リトライ
     for retry_idx in range(1, 3):
         missing = [c for c in codes if c not in raw]
         if not missing:
@@ -697,9 +683,8 @@ def _fetch_yf_parallel(codes_tuple, period_str, msg_prefix):
     stxt.empty()
     return raw
 
-
 @st.cache_data(persist="disk", show_spinner=False)
-def get_market_bars(day_str, phase_key, market_kw, codes_tuple):
+def get_market_bars(day_str, reset_key, phase_key, market_kw, codes_tuple):
     raw = _fetch_yf_parallel(
         codes_tuple, "10d", "📦 株価データ(直近10日足)を一括取得中..."
     )
@@ -727,7 +712,6 @@ def get_market_bars(day_str, phase_key, market_kw, codes_tuple):
             )
     return fixed, today_bars
 
-
 def _render_result_table(title, df, csv_name):
     st.subheader(f"{title} — {len(df)}件")
     if not df.empty:
@@ -746,7 +730,6 @@ def _render_result_table(title, df, csv_name):
     else:
         st.caption("該当なし")
 
-
 def _execute_screening(
     target_df,
     kw,
@@ -757,6 +740,7 @@ def _execute_screening(
     cfg_c,
     today_str,
     now_jst,
+    reset_key,
 ):
     if target_df.empty:
         st.warning("対象銘柄が0件です。")
@@ -769,7 +753,6 @@ def _execute_screening(
         return
     t0_sec = time.time()
 
-    # 土日・年末年始(12/31〜1/3)・国民の祝日を考慮した東証営業日判定
     is_biz_day = is_tse_business_day(now_jst.date())
     is_closed_time = (not is_biz_day) or (now_jst.hour < 9)
     is_intraday = is_biz_day and (
@@ -796,7 +779,9 @@ def _execute_screening(
         mode_label = "🌙 休場日・取引時間外（A・B確定足のみ）"
 
     target_codes = tuple(target_df["コード"].tolist())
-    fixed_map, today_map = get_market_bars(today_str, phase_key, kw, target_codes)
+    fixed_map, today_map = get_market_bars(
+        today_str, reset_key, phase_key, kw, target_codes
+    )
     if not fixed_map:
         st.error("株価データの取得に失敗しました。「🔄 再取得」をお試しください。")
         return
@@ -971,12 +956,18 @@ def _execute_screening(
         else pd.DataFrame()
     )
 
-
 st.session_state.setdefault("user_presets", _read_presets_file())
-jpx_df = get_jpx_tickers()
 jst = datetime.timezone(datetime.timedelta(hours=9))
 now_jst = datetime.datetime.now(jst)
 today_str = now_jst.date().strftime("%Y-%m-%d")
+reset_key = get_daily_reset_key(now_jst)
+
+# 8:30を跨いでセッションが継続している場合も即時キャッシュを自動クリア
+if st.session_state.get("last_reset_key") != reset_key:
+    st.session_state["last_reset_key"] = reset_key
+    st.session_state.pop("rt_cache", None)
+
+jpx_df = get_jpx_tickers(reset_key)
 
 with st.expander("⚙️ 条件・設定", expanded=True):
     c1_ui, c2_ui, c3_ui, c4_ui = st.columns([1.5, 1.2, 0.8, 0.7])
@@ -1062,7 +1053,7 @@ with st.expander("⚙️ 条件・設定", expanded=True):
     )
 
 auto_excl_set, auto_excl_details = (
-    get_auto_tob_exclusions(today_str) if auto_exclude_tob else (set(), {})
+    get_auto_tob_exclusions(today_str, reset_key) if auto_exclude_tob else (set(), {})
 )
 manual_excl_set = {
     c.strip().upper()
@@ -1126,12 +1117,13 @@ if manual_run:
         cfg_c,
         today_str,
         now_jst,
+        reset_key,
     )
-
 
 @st.fragment(run_every=60 if auto_reload else None)
 def _live_result_section():
     cur_jst = datetime.datetime.now(jst)
+    cur_reset_key = get_daily_reset_key(cur_jst)
     is_market_open = is_tse_business_day(cur_jst.date()) and (
         datetime.time(9, 0) <= cur_jst.time() < datetime.time(15, 30)
     )
@@ -1147,6 +1139,7 @@ def _live_result_section():
                 cfg_c,
                 cur_jst.date().strftime("%Y-%m-%d"),
                 cur_jst,
+                cur_reset_key,
             )
         else:
             st.info(
@@ -1172,6 +1165,5 @@ def _live_result_section():
         )
         _render_result_table("📈 上昇 (+)", up_df, "tse_up.csv")
         _render_result_table("📉 下落 (-)", dn_df, "tse_down.csv")
-
 
 _live_result_section()
